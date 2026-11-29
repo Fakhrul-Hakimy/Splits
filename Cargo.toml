@@ -1,0 +1,20 @@
+[workspace]
+members = [
+    "crates/splits-core",
+    "crates/splits-nmh",
+    "src-tauri",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["fakhrulhakimy"]
+license = "MIT"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

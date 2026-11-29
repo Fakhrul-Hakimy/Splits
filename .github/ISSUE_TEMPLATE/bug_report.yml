@@ -1,0 +1,29 @@
+name: Bug Report
+description: Report a bug in Splits or its browser extension
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Splits Version
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Desktop App (Windows)
+        - Download Engine (splits-core)
+        - Browser Extension (Brave / Edge / Chrome)
+        - Windows Installer
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and steps to reproduce.
+    validations:
+      required: true

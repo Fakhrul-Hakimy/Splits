@@ -1,0 +1,639 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { AppConfig, AppInfo, ChecksumResult, DownloadTask, EngineEvent } from "./types";
+
+type FilterKey =
+  | "all"
+  | "downloading"
+  | "completed"
+  | "paused"
+  | "compressed"
+  | "videos"
+  | "programs"
+  | "documents"
+  | "music";
+
+const state = {
+  tasks: [] as DownloadTask[],
+  selectedId: null as string | null,
+  filter: "all" as FilterKey,
+  search: "",
+  config: null as AppConfig | null,
+  appInfo: null as AppInfo | null,
+  modal: null as null | "add" | "settings" | "extension" | "about" | "refresh" | "checksum",
+  checksumResult: null as ChecksumResult | null,
+};
+
+function formatBytes(bytes: number | null | undefined): string {
+  if (bytes == null || bytes < 0) return "—";
+  if (bytes === 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const val = bytes / Math.pow(1024, i);
+  return `${val >= 100 ? val.toFixed(0) : val >= 10 ? val.toFixed(1) : val.toFixed(2)} ${units[i]}`;
+}
+
+function formatSpeed(bps: number): string {
+  if (!bps || bps <= 0) return "—";
+  return `${formatBytes(bps)}/s`;
+}
+
+function formatEta(secs: number | null): string {
+  if (secs == null) return "—";
+  if (secs <= 0) return "Done";
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function getFilteredTasks(): DownloadTask[] {
+  return state.tasks.filter((t) => {
+    if (state.search.trim()) {
+      const q = state.search.toLowerCase();
+      if (!t.filename.toLowerCase().includes(q) && !t.url.toLowerCase().includes(q)) {
+        return false;
+      }
+    }
+    switch (state.filter) {
+      case "all":
+        return true;
+      case "downloading":
+        return t.status === "downloading" || t.status === "probing" || t.status === "queued";
+      case "completed":
+        return t.status === "completed";
+      case "paused":
+        return t.status === "paused" || t.status === "failed";
+      default:
+        return t.category === state.filter;
+    }
+  });
+}
+
+function getSelectedTask(): DownloadTask | undefined {
+  return state.tasks.find((t) => t.id === state.selectedId);
+}
+
+function render() {
+  const root = document.getElementById("app");
+  if (!root) return;
+
+  const filtered = getFilteredTasks();
+  const selected = getSelectedTask();
+  const totalSpeed = state.tasks.reduce((sum, t) => sum + (t.status === "downloading" ? t.speedBps : 0), 0);
+  const activeCount = state.tasks.filter((t) => t.status === "downloading").length;
+
+  const counts = {
+    all: state.tasks.length,
+    downloading: state.tasks.filter((t) => ["downloading", "probing", "queued"].includes(t.status)).length,
+    completed: state.tasks.filter((t) => t.status === "completed").length,
+    paused: state.tasks.filter((t) => ["paused", "failed"].includes(t.status)).length,
+    compressed: state.tasks.filter((t) => t.category === "compressed").length,
+    videos: state.tasks.filter((t) => t.category === "videos").length,
+    programs: state.tasks.filter((t) => t.category === "programs").length,
+    documents: state.tasks.filter((t) => t.category === "documents").length,
+    music: state.tasks.filter((t) => t.category === "music").length,
+  };
+
+  root.innerHTML = `
+    <div class="layout">
+      <header class="toolbar">
+        <div class="toolbar-group">
+          <div class="brand">
+            <span class="brand-badge">S</span>
+            <span>Splits</span>
+          </div>
+          <button class="btn btn-primary" id="btn-add">+ Add URL</button>
+          <button class="btn" id="btn-resume" ${!selected || selected.status === "completed" || selected.status === "downloading" ? "disabled" : ""}>Resume</button>
+          <button class="btn" id="btn-pause" ${!selected || !["downloading", "queued", "probing"].includes(selected.status) ? "disabled" : ""}>Pause</button>
+          <button class="btn btn-danger" id="btn-delete" ${!selected ? "disabled" : ""}>Delete</button>
+          ${selected && selected.status === "completed" ? `<button class="btn" id="btn-open-folder">Show in Folder</button><button class="btn" id="btn-checksum">SHA-256</button>` : ""}
+          ${selected && (selected.status === "failed" || selected.status === "paused") ? `<button class="btn" id="btn-refresh-url">Refresh URL</button>` : ""}
+        </div>
+        <div class="toolbar-group">
+          <button class="btn" id="btn-extension">Browser Extension</button>
+          <button class="btn" id="btn-settings">Settings</button>
+          <button class="btn" id="btn-about">About</button>
+        </div>
+      </header>
+
+      <div class="main-body">
+        <aside class="sidebar">
+          <div class="sidebar-section">Status</div>
+          ${navItem("all", "All Downloads", counts.all)}
+          ${navItem("downloading", "Active", counts.downloading)}
+          ${navItem("paused", "Paused / Failed", counts.paused)}
+          ${navItem("completed", "Completed", counts.completed)}
+          <div class="sidebar-section">Categories</div>
+          ${navItem("programs", "Programs", counts.programs)}
+          ${navItem("compressed", "Compressed", counts.compressed)}
+          ${navItem("videos", "Videos", counts.videos)}
+          ${navItem("documents", "Documents", counts.documents)}
+          ${navItem("music", "Music", counts.music)}
+        </aside>
+
+        <main class="content">
+          <div class="search-bar">
+            <input class="search-input" id="search-input" type="text" placeholder="Filter by filename or URL..." value="${escapeHtml(state.search)}" />
+            <div class="toolbar-group">
+              <button class="btn" id="btn-pause-all">Pause All</button>
+              <button class="btn" id="btn-resume-all">Resume All</button>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            ${
+              filtered.length === 0
+                ? `<div class="empty-state">
+                    <h3>No downloads here yet</h3>
+                    <p>Click <strong>+ Add URL</strong> or download any file in Brave, Edge, or Chrome with the Splits extension.</p>
+                   </div>`
+                : `<table class="download-table">
+                    <thead>
+                      <tr>
+                        <th>File Name</th>
+                        <th>Size</th>
+                        <th>Progress</th>
+                        <th>Status</th>
+                        <th>Speed</th>
+                        <th>ETA</th>
+                        <th>Streams</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${filtered.map(renderRow).join("")}
+                    </tbody>
+                  </table>`
+            }
+          </div>
+
+          ${selected ? renderSegmentInspector(selected) : ""}
+        </main>
+      </div>
+
+      <footer class="statusbar">
+        <div>
+          IPC Bridge: <strong>127.0.0.1:${state.appInfo?.ipcPort ?? "—"}</strong> &nbsp;|&nbsp;
+          Active: <strong>${activeCount}</strong> &nbsp;|&nbsp;
+          Total Speed: <strong>${formatSpeed(totalSpeed)}</strong>
+        </div>
+        <div>
+          Splits v${state.appInfo?.version ?? "0.1.0"} &nbsp;•&nbsp; Registered to <strong>${state.appInfo?.author ?? "fakhrulhakimy"}</strong> (MIT)
+        </div>
+      </footer>
+    </div>
+    ${renderModal()}
+  `;
+
+  bindEvents();
+}
+
+function navItem(key: FilterKey, label: string, count: number): string {
+  return `<div class="nav-item ${state.filter === key ? "active" : ""}" data-filter="${key}">
+    <span>${label}</span>
+    <span class="nav-count">${count}</span>
+  </div>`;
+}
+
+function renderRow(task: DownloadTask): string {
+  const pct =
+    task.totalBytes && task.totalBytes > 0
+      ? Math.min(100, (task.downloadedBytes / task.totalBytes) * 100)
+      : task.status === "completed"
+        ? 100
+        : 0;
+  const isSelected = task.id === state.selectedId;
+  return `
+    <tr class="download-row ${isSelected ? "selected" : ""}" data-id="${task.id}">
+      <td class="filename-cell">
+        <div class="filename-text" title="${escapeHtml(task.filename)}">${escapeHtml(task.filename)}</div>
+        <div class="url-sub" title="${escapeHtml(task.url)}">${escapeHtml(task.errorMessage || task.url)}</div>
+      </td>
+      <td>${formatBytes(task.totalBytes ?? task.downloadedBytes)}</td>
+      <td>
+        <div class="progress-bar-bg">
+          <div class="progress-bar-fill ${task.status === "completed" ? "completed" : ""}" style="width:${pct.toFixed(1)}%"></div>
+        </div>
+        <div class="progress-meta">${pct.toFixed(1)}% (${formatBytes(task.downloadedBytes)})</div>
+      </td>
+      <td><span class="status-pill status-${task.status}">${task.status}</span></td>
+      <td>${formatSpeed(task.speedBps)}</td>
+      <td>${formatEta(task.etaSeconds)}</td>
+      <td>${task.status === "downloading" ? `${task.activeConnections}/${task.maxSegments}` : task.segments.length || "—"}</td>
+    </tr>
+  `;
+}
+
+function renderSegmentInspector(task: DownloadTask): string {
+  const segs = task.segments;
+  const barHtml =
+    segs.length > 0
+      ? segs
+          .map((s) => {
+            const total = Math.max(1, s.endByte - s.startByte + 1);
+            const pct = Math.min(100, (s.downloadedBytes / total) * 100);
+            const cls = s.finished ? "finished" : s.active ? "active" : "";
+            return `<div class="segment-slot" title="Segment #${s.id + 1}: ${pct.toFixed(1)}%">
+              <div class="segment-fill ${cls}" style="width:${pct.toFixed(1)}%"></div>
+            </div>`;
+          })
+          .join("")
+      : `<div class="segment-slot"><div class="segment-fill ${task.status === "completed" ? "finished" : ""}" style="width:${task.status === "completed" ? 100 : 0}%"></div></div>`;
+
+  return `
+    <div class="segment-panel">
+      <div class="segment-header">
+        <div><strong>${escapeHtml(task.filename)}</strong> — Dynamic Work-Stealing Segments (${segs.length || 1})</div>
+        <div style="color:var(--text-muted)">${escapeHtml(task.filePath)}</div>
+      </div>
+      <div class="segment-bar-track">${barHtml}</div>
+    </div>
+  `;
+}
+
+function renderModal(): string {
+  if (!state.modal) return "";
+
+  if (state.modal === "add") {
+    return `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal">
+          <h2>Add New Download</h2>
+          <div class="form-row">
+            <label>Download URL</label>
+            <input id="add-url" type="text" placeholder="https://example.com/file.zip" autofocus />
+          </div>
+          <div class="form-grid">
+            <div class="form-row">
+              <label>Custom Filename (optional)</label>
+              <input id="add-filename" type="text" placeholder="Auto-detect" />
+            </div>
+            <div class="form-row">
+              <label>Max Segments (1–32)</label>
+              <input id="add-segments" type="number" min="1" max="32" value="${state.config?.defaultSegments ?? 8}" />
+            </div>
+          </div>
+          <div class="form-row">
+            <label>Referer / Cookie Header (optional)</label>
+            <input id="add-cookie" type="text" placeholder="session=abc123; ..." />
+          </div>
+          <div class="modal-actions">
+            <button class="btn" id="modal-close">Cancel</button>
+            <button class="btn btn-primary" id="modal-add-submit">Start Download</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (state.modal === "settings" && state.config) {
+    const c = state.config;
+    return `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal">
+          <h2>Splits Settings</h2>
+          <div class="form-row">
+            <label>Default Download Directory</label>
+            <input id="set-dir" type="text" value="${escapeHtml(c.downloadDir)}" />
+          </div>
+          <div class="form-grid">
+            <div class="form-row">
+              <label>Default Segments per File (1–32)</label>
+              <input id="set-segments" type="number" min="1" max="32" value="${c.defaultSegments}" />
+            </div>
+            <div class="form-row">
+              <label>Max Concurrent Downloads (1–16)</label>
+              <input id="set-concurrent" type="number" min="1" max="16" value="${c.maxConcurrentDownloads}" />
+            </div>
+          </div>
+          <div class="form-grid">
+            <div class="form-row">
+              <label>Global Speed Limit (KB/s, 0 = Unlimited)</label>
+              <input id="set-speed" type="number" min="0" value="${Math.floor(c.globalSpeedLimitBps / 1024)}" />
+            </div>
+            <div class="form-row">
+              <label>Min Browser Auto-Capture Size (KB)</label>
+              <input id="set-minsize" type="number" min="0" value="${Math.floor(c.minCaptureSizeBytes / 1024)}" />
+            </div>
+          </div>
+          <label class="checkbox-row">
+            <input id="set-categorize" type="checkbox" ${c.categorizeByType ? "checked" : ""} />
+            Organize downloads into category subfolders (Videos, Programs, Compressed, etc.)
+          </label>
+          <label class="checkbox-row">
+            <input id="set-tray" type="checkbox" ${c.minimizeToTray ? "checked" : ""} />
+            Minimize to System Tray when closing window
+          </label>
+          <label class="checkbox-row">
+            <input id="set-capture" type="checkbox" ${c.captureEnabled ? "checked" : ""} />
+            Enable automatic browser download capture
+          </label>
+          <div class="modal-actions">
+            <button class="btn" id="modal-close">Cancel</button>
+            <button class="btn btn-primary" id="modal-settings-save">Save Settings</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (state.modal === "extension") {
+    return `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal">
+          <h2>Brave / Edge / Chrome Extension</h2>
+          <p style="color:var(--text-muted);line-height:1.5;margin-bottom:12px;">
+            Splits integrates directly with <strong>Brave</strong>, <strong>Microsoft Edge</strong>, and <strong>Google Chrome</strong>
+            using a Manifest V3 extension that forwards cookies, headers, and auto-launches Splits via Native Messaging.
+          </p>
+          <div class="form-row">
+            <label>Extension Folder Path</label>
+            <div class="code-box">${escapeHtml(state.appInfo?.extensionDir ?? "extension")}</div>
+          </div>
+          <ol style="padding-left:18px;color:var(--text-muted);line-height:1.7;font-size:12.5px;">
+            <li>Open <code>brave://extensions</code> or <code>edge://extensions</code></li>
+            <li>Turn on <strong>Developer mode</strong></li>
+            <li>Click <strong>Load unpacked</strong> and select the folder above</li>
+          </ol>
+          <div class="modal-actions">
+            <button class="btn" id="btn-open-ext-dir">Open Extension Folder</button>
+            <button class="btn btn-primary" id="modal-close">Done</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (state.modal === "refresh") {
+    const selected = getSelectedTask();
+    return `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal">
+          <h2>Refresh Expired Download URL</h2>
+          <p style="color:var(--text-muted);margin-bottom:12px;line-height:1.4;">
+            Paste a fresh URL for <strong>${escapeHtml(selected?.filename ?? "")}</strong>. Splits will resume from the exact already-downloaded byte offsets!
+          </p>
+          <div class="form-row">
+            <label>New Download URL</label>
+            <input id="refresh-url-input" type="text" value="${escapeHtml(selected?.url ?? "")}" />
+          </div>
+          <div class="modal-actions">
+            <button class="btn" id="modal-close">Cancel</button>
+            <button class="btn btn-primary" id="modal-refresh-submit">Update & Resume</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (state.modal === "checksum") {
+    const res = state.checksumResult;
+    return `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal">
+          <h2>File Integrity Checksums</h2>
+          ${
+            res
+              ? `<div class="form-row"><label>SHA-256</label><div class="code-box">${res.sha256}</div></div>
+                 <div class="form-row"><label>MD5</label><div class="code-box">${res.md5}</div></div>`
+              : `<p style="color:var(--text-muted);">Computing SHA-256 & MD5 checksums...</p>`
+          }
+          <div class="modal-actions">
+            <button class="btn btn-primary" id="modal-close">Close</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (state.modal === "about") {
+    return `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal">
+          <h2>About Splits</h2>
+          <p style="margin-bottom:10px;line-height:1.5;">
+            <strong>Splits v${state.appInfo?.version ?? "0.1.0"}</strong> — High-Speed Open-Source Download Manager built in Rust.
+          </p>
+          <div class="code-box" style="margin-bottom:12px;line-height:1.6;">
+            Registered Author: fakhrulhakimy<br/>
+            License: MIT License (Open Source)<br/>
+            Copyright © 2026 fakhrulhakimy<br/>
+            Engine: splits-core (Rust + Tokio + Reqwest + Direct Positional I/O)
+          </div>
+          <p style="color:var(--text-muted);font-size:12px;line-height:1.5;">
+            Features dynamic work-stealing multi-segment downloading, zero-merge disk writes, crash-safe SQLite resume, and Brave/Edge/Chrome Native Messaging capture.
+          </p>
+          <div class="modal-actions">
+            <button class="btn btn-primary" id="modal-close">Close</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  return "";
+}
+
+function bindEvents() {
+  document.getElementById("btn-add")?.addEventListener("click", () => {
+    state.modal = "add";
+    render();
+  });
+  document.getElementById("btn-settings")?.addEventListener("click", async () => {
+    state.config = await invoke<AppConfig>("get_settings");
+    state.modal = "settings";
+    render();
+  });
+  document.getElementById("btn-extension")?.addEventListener("click", () => {
+    state.modal = "extension";
+    render();
+  });
+  document.getElementById("btn-about")?.addEventListener("click", () => {
+    state.modal = "about";
+    render();
+  });
+  document.getElementById("btn-refresh-url")?.addEventListener("click", () => {
+    state.modal = "refresh";
+    render();
+  });
+
+  document.getElementById("btn-resume")?.addEventListener("click", async () => {
+    if (state.selectedId) await invoke("resume_download", { id: state.selectedId });
+  });
+  document.getElementById("btn-pause")?.addEventListener("click", async () => {
+    if (state.selectedId) await invoke("pause_download", { id: state.selectedId });
+  });
+  document.getElementById("btn-delete")?.addEventListener("click", async () => {
+    if (state.selectedId) {
+      await invoke("delete_download", { id: state.selectedId, deleteFiles: false });
+      state.selectedId = null;
+    }
+  });
+  document.getElementById("btn-pause-all")?.addEventListener("click", () => invoke("pause_all"));
+  document.getElementById("btn-resume-all")?.addEventListener("click", () => invoke("resume_all"));
+
+  document.getElementById("btn-open-folder")?.addEventListener("click", () => {
+    const sel = getSelectedTask();
+    if (sel) invoke("open_file_location", { path: sel.filePath });
+  });
+
+  document.getElementById("btn-checksum")?.addEventListener("click", async () => {
+    const sel = getSelectedTask();
+    if (!sel) return;
+    state.checksumResult = null;
+    state.modal = "checksum";
+    render();
+    try {
+      state.checksumResult = await invoke<ChecksumResult>("verify_checksum", {
+        path: sel.filePath,
+        expected: null,
+      });
+      render();
+    } catch (err) {
+      alert(`Checksum error: ${err}`);
+      state.modal = null;
+      render();
+    }
+  });
+
+  document.getElementById("btn-open-ext-dir")?.addEventListener("click", () => {
+    invoke("open_extension_folder");
+  });
+
+  const searchInput = document.getElementById("search-input") as HTMLInputElement | null;
+  searchInput?.addEventListener("input", () => {
+    state.search = searchInput.value;
+    const pos = searchInput.selectionStart;
+    render();
+    const next = document.getElementById("search-input") as HTMLInputElement | null;
+    if (next && pos != null) {
+      next.focus();
+      next.setSelectionRange(pos, pos);
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>(".nav-item").forEach((el) => {
+    el.addEventListener("click", () => {
+      state.filter = (el.dataset.filter as FilterKey) || "all";
+      render();
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>(".download-row").forEach((el) => {
+    el.addEventListener("click", () => {
+      state.selectedId = el.dataset.id || null;
+      render();
+    });
+    el.addEventListener("dblclick", () => {
+      const task = state.tasks.find((t) => t.id === el.dataset.id);
+      if (task?.status === "completed") {
+        invoke("open_downloaded_file", { path: task.filePath });
+      }
+    });
+  });
+
+  document.getElementById("modal-close")?.addEventListener("click", () => {
+    state.modal = null;
+    render();
+  });
+
+  document.getElementById("modal-backdrop")?.addEventListener("click", (e) => {
+    if ((e.target as HTMLElement).id === "modal-backdrop") {
+      state.modal = null;
+      render();
+    }
+  });
+
+  document.getElementById("modal-add-submit")?.addEventListener("click", async () => {
+    const url = (document.getElementById("add-url") as HTMLInputElement).value.trim();
+    const filename = (document.getElementById("add-filename") as HTMLInputElement).value.trim();
+    const segments = parseInt((document.getElementById("add-segments") as HTMLInputElement).value, 10) || 8;
+    const cookies = (document.getElementById("add-cookie") as HTMLInputElement).value.trim();
+    if (!url) return;
+    try {
+      const task = await invoke<DownloadTask>("add_download", {
+        request: {
+          url,
+          filename: filename || null,
+          maxSegments: segments,
+          cookies: cookies || null,
+          startImmediately: true,
+        },
+      });
+      state.selectedId = task.id;
+      state.modal = null;
+      render();
+    } catch (err) {
+      alert(`Failed to add download: ${err}`);
+    }
+  });
+
+  document.getElementById("modal-settings-save")?.addEventListener("click", async () => {
+    if (!state.config) return;
+    const updated: AppConfig = {
+      ...state.config,
+      downloadDir: (document.getElementById("set-dir") as HTMLInputElement).value.trim(),
+      defaultSegments: parseInt((document.getElementById("set-segments") as HTMLInputElement).value, 10) || 8,
+      maxConcurrentDownloads: parseInt((document.getElementById("set-concurrent") as HTMLInputElement).value, 10) || 4,
+      globalSpeedLimitBps:
+        (parseInt((document.getElementById("set-speed") as HTMLInputElement).value, 10) || 0) * 1024,
+      minCaptureSizeBytes:
+        (parseInt((document.getElementById("set-minsize") as HTMLInputElement).value, 10) || 0) * 1024,
+      categorizeByType: (document.getElementById("set-categorize") as HTMLInputElement).checked,
+      minimizeToTray: (document.getElementById("set-tray") as HTMLInputElement).checked,
+      captureEnabled: (document.getElementById("set-capture") as HTMLInputElement).checked,
+    };
+    state.config = await invoke<AppConfig>("update_settings", { config: updated });
+    state.modal = null;
+    render();
+  });
+
+  document.getElementById("modal-refresh-submit")?.addEventListener("click", async () => {
+    const newUrl = (document.getElementById("refresh-url-input") as HTMLInputElement).value.trim();
+    if (!state.selectedId || !newUrl) return;
+    try {
+      await invoke("refresh_url", { id: state.selectedId, newUrl, newCookies: null });
+      state.modal = null;
+      render();
+    } catch (err) {
+      alert(`Failed to refresh URL: ${err}`);
+    }
+  });
+}
+
+async function bootstrap() {
+  state.appInfo = await invoke<AppInfo>("get_app_info");
+  state.config = await invoke<AppConfig>("get_settings");
+  state.tasks = await invoke<DownloadTask[]>("list_downloads");
+  render();
+
+  await listen<EngineEvent>("splits://engine-event", (event) => {
+    const ev = event.payload;
+    if (ev.type === "taskAdded") {
+      state.tasks = [ev.task, ...state.tasks.filter((t) => t.id !== ev.task.id)];
+    } else if (ev.type === "taskUpdated" || ev.type === "taskCompleted") {
+      const idx = state.tasks.findIndex((t) => t.id === ev.task.id);
+      if (idx >= 0) {
+        state.tasks[idx] = ev.task;
+      } else {
+        state.tasks.unshift(ev.task);
+      }
+    } else if (ev.type === "taskRemoved") {
+      state.tasks = state.tasks.filter((t) => t.id !== ev.id);
+      if (state.selectedId === ev.id) state.selectedId = null;
+    }
+    render();
+  });
+}
+
+bootstrap();

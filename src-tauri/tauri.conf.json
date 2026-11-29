@@ -1,0 +1,55 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Splits",
+  "version": "0.1.0",
+  "identifier": "com.fakhrulhakimy.splits",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Splits — Download Manager",
+        "width": 1080,
+        "height": 680,
+        "minWidth": 840,
+        "minHeight": 540,
+        "resizable": true,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "fakhrulhakimy",
+    "copyright": "Copyright (c) 2026 fakhrulhakimy",
+    "license": "MIT",
+    "licenseFile": "../LICENSE",
+    "shortDescription": "High-speed open-source multi-segment download manager",
+    "longDescription": "Splits is a lightweight, high-speed, open-source download manager written in Rust by fakhrulhakimy, featuring dynamic work-stealing segmentation, zero-merge positional disk writes, and Brave/Edge/Chrome browser capture.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico"
+    ],
+    "externalBin": [
+      "binaries/splits-nmh"
+    ],
+    "resources": {
+      "../extension/*": "extension/"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerHooks": "installer/hooks.nsh"
+      }
+    }
+  }
+}

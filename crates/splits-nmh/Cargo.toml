@@ -1,0 +1,13 @@
+[package]
+name = "splits-nmh"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Chrome/Brave/Edge Native Messaging Host for Splits"
+
+[dependencies]
+dirs = "5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", features = ["json"] }

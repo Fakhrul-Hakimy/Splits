@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Splits Extension Options</title>
+    <style>
+      body {
+        max-width: 560px;
+        margin: 32px auto;
+        padding: 0 18px;
+        font-family: "Segoe UI", sans-serif;
+        background: #0f1117;
+        color: #e6ebf5;
+        font-size: 13.5px;
+      }
+      h1 { font-size: 20px; margin-bottom: 6px; }
+      p.sub { color: #8b95ad; margin-bottom: 20px; }
+      .field { margin-bottom: 16px; }
+      label { display: block; font-size: 12.5px; color: #8b95ad; margin-bottom: 6px; }
+      input[type="number"], textarea {
+        width: 100%;
+        padding: 8px 10px;
+        border-radius: 6px;
+        border: 1px solid #262c3d;
+        background: #161923;
+        color: #e6ebf5;
+        font-family: inherit;
+        box-sizing: border-box;
+      }
+      .btn {
+        padding: 8px 16px;
+        border-radius: 6px;
+        border: none;
+        background: #3b82f6;
+        color: #fff;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      #saved-msg { color: #4ade80; margin-left: 10px; font-size: 12.5px; }
+    </style>
+  </head>
+  <body>
+    <h1>Splits Browser Capture Settings</h1>
+    <p class="sub">Configure which downloads Brave / Edge / Chrome automatically hand off to Splits.</p>
+
+    <div class="field">
+      <label>Minimum Auto-Capture File Size (KB)</label>
+      <input type="number" id="min-size" min="0" />
+    </div>
+
+    <div class="field">
+      <label>Captured File Extensions (comma-separated)</label>
+      <textarea id="extensions" rows="3"></textarea>
+    </div>
+
+    <div class="field">
+      <label>Excluded Domains (one per line)</label>
+      <textarea id="excluded" rows="3" placeholder="example.com"></textarea>
+    </div>
+
+    <button class="btn" id="btn-save">Save Options</button>
+    <span id="saved-msg"></span>
+
+    <script src="options.js"></script>
+  </body>
+</html>

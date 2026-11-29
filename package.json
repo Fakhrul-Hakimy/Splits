@@ -1,0 +1,23 @@
+{
+  "name": "splits",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Splits — High-speed open-source multi-segment download manager built in Rust",
+  "author": "fakhrulhakimy",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "~2.12.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.2.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}

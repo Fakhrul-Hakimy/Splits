@@ -1,0 +1,117 @@
+use crate::model::Result;
+use std::fs::{File, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+#[cfg(windows)]
+use std::os::windows::fs::FileExt;
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
+
+/// Direct positional file writer backed by `<target>.splits.part`.
+/// Multiple concurrent segment workers write directly to their byte offsets
+/// without locks or a post-download file merge step.
+#[derive(Clone)]
+pub struct PositionalFile {
+    file: Arc<File>,
+    part_path: PathBuf,
+}
+
+impl PositionalFile {
+    pub fn part_path_for(final_path: &Path) -> PathBuf {
+        let mut os = final_path.as_os_str().to_os_string();
+        os.push(".splits.part");
+        PathBuf::from(os)
+    }
+
+    pub fn open_or_create(final_path: &Path, total_size: Option<u64>) -> Result<Self> {
+        if let Some(parent) = final_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let part_path = Self::part_path_for(final_path);
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(&part_path)?;
+
+        if let Some(size) = total_size {
+            let current_len = file.metadata()?.len();
+            if current_len < size {
+                file.set_len(size)?;
+            }
+        }
+
+        Ok(Self {
+            file: Arc::new(file),
+            part_path,
+        })
+    }
+
+    /// Writes `data` at exact `offset` bytes from the start of the file.
+    pub fn write_all_at(&self, mut offset: u64, mut data: &[u8]) -> Result<()> {
+        while !data.is_empty() {
+            #[cfg(windows)]
+            let written = self.file.seek_write(data, offset)?;
+            #[cfg(unix)]
+            let written = self.file.write_at(data, offset)?;
+
+            if written == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "Failed to write bytes to disk",
+                )
+                .into());
+            }
+            offset += written as u64;
+            data = &data[written..];
+        }
+        Ok(())
+    }
+
+    pub fn sync_data(&self) -> Result<()> {
+        self.file.sync_data()?;
+        Ok(())
+    }
+
+    pub fn part_path(&self) -> &Path {
+        &self.part_path
+    }
+
+    /// Atomically renames `<file>.splits.part` to a collision-free final path.
+    /// Must be called after all other clones of `PositionalFile` are dropped.
+    pub fn finalize(self, desired_final_path: &Path) -> Result<PathBuf> {
+        self.file.sync_data()?;
+        let part_path = self.part_path.clone();
+        drop(self.file);
+
+        let final_path = unique_path(desired_final_path);
+        std::fs::rename(&part_path, &final_path)?;
+        Ok(final_path)
+    }
+}
+
+/// Returns `desired` if it doesn't exist, otherwise `stem (1).ext`, `stem (2).ext`, etc.
+pub fn unique_path(desired: &Path) -> PathBuf {
+    if !desired.exists() {
+        return desired.to_path_buf();
+    }
+    let parent = desired.parent().unwrap_or_else(|| Path::new("."));
+    let stem = desired
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("download");
+    let ext = desired.extension().and_then(|s| s.to_str());
+
+    for idx in 1..=9999 {
+        let candidate_name = match ext {
+            Some(e) => format!("{stem} ({idx}).{e}"),
+            None => format!("{stem} ({idx})"),
+        };
+        let candidate = parent.join(candidate_name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    desired.to_path_buf()
+}

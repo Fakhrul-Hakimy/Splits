@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-check:
+    name: Test Rust Engine & Frontend (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Type-check & build UI
+        run: npm run build
+
+      - name: Run Rust workspace tests
+        run: cargo test -p splits-core -p splits-nmh
+
+      - name: Validate Brave/Edge/Chrome extension manifest
+        shell: pwsh
+        run: |
+          $manifest = Get-Content extension/manifest.json -Raw | ConvertFrom-Json
+          if ($manifest.manifest_version -ne 3) { throw "Expected Manifest V3" }
+          if ($manifest.author -ne "fakhrulhakimy") { throw "Expected author fakhrulhakimy" }
+          Write-Host "Extension manifest valid: $($manifest.name) v$($manifest.version)"
