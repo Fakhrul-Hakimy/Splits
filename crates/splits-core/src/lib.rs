@@ -10,6 +10,7 @@ pub mod segmenter;
 pub mod storage;
 pub mod throttle;
 pub mod updater;
+pub mod ytdlp;
 
 pub use config::AppConfig;
 pub use integrity::{compute_checksums, ChecksumResult};

@@ -348,7 +348,7 @@ async function recordCapture(entry) {
   await chrome.storage.local.set({ recentCaptures: recentCaptures.slice(0, 15) });
 }
 
-async function handoffToSplits(url, filename, refererHint) {
+async function handoffToSplits(url, filename, refererHint, videoQuality = null) {
   const cached = headerCache.get(url) || {};
   const cookies = await getCookieHeader(url);
   const payload = {
@@ -358,7 +358,8 @@ async function handoffToSplits(url, filename, refererHint) {
     userAgent: cached.userAgent || navigator.userAgent,
     cookies,
     headers: cached.headers || {},
-    startImmediately: true
+    startImmediately: true,
+    videoQuality: videoQuality || null
   };
   return sendNative({ action: "capture", payload });
 }
@@ -479,7 +480,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const qualityTag = msg.label ? ` [${msg.label.replace(/[^a-zA-Z0-9 +()-]/g, "")}]` : "";
     const filename = `${title}${qualityTag}.${ext}`;
     const referer = msg.pageUrl || sender.tab?.url || null;
-    handoffToSplits(msg.url, filename, referer).then(async (resp) => {
+    handoffToSplits(msg.url, filename, referer, msg.videoQuality || null).then(async (resp) => {
       if (resp?.ok) {
         await recordCapture({ filename, url: msg.url, status: "captured" });
       }

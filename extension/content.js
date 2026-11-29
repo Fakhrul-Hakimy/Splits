@@ -19,7 +19,38 @@
     return `${(bytes / Math.pow(1024, i)).toFixed(1)} ${units[i]}`;
   }
 
+  function isSupportedVideoPlatform() {
+    const h = location.hostname.toLowerCase();
+    const p = location.pathname;
+    if (h.includes("youtube.com")) {
+      return p.startsWith("/watch") || p.startsWith("/shorts") || p.startsWith("/live");
+    }
+    return (
+      h.includes("tiktok.com") ||
+      h.includes("vimeo.com") ||
+      h.includes("twitch.tv") ||
+      h.includes("dailymotion.com")
+    );
+  }
+
+  function getPlatformPresets() {
+    if (!isSupportedVideoPlatform()) return [];
+    const pageUrl = location.href;
+    const title = document.title;
+    return [
+      { key: "yt-best", url: pageUrl, label: "Best Quality (up to 4K)", ext: "mp4", kind: "video", quality: 2160, size: 0, videoQuality: "best", title },
+      { key: "yt-1080", url: pageUrl, label: "1080p MP4 (Video+Audio)", ext: "mp4", kind: "video", quality: 1080, size: 0, videoQuality: "1080p", title },
+      { key: "yt-720", url: pageUrl, label: "720p MP4 (Video+Audio)", ext: "mp4", kind: "video", quality: 720, size: 0, videoQuality: "720p", title },
+      { key: "yt-480", url: pageUrl, label: "480p MP4 (Video+Audio)", ext: "mp4", kind: "video", quality: 480, size: 0, videoQuality: "480p", title },
+      { key: "yt-audio", url: pageUrl, label: "Audio Only (M4A)", ext: "m4a", kind: "audio", quality: 128, size: 0, videoQuality: "audio", title }
+    ];
+  }
+
   function getMergedStreams() {
+    const presets = getPlatformPresets();
+    if (presets.length > 0) {
+      return presets;
+    }
     const map = new Map();
     for (const s of [...pageStreams, ...networkStreams]) {
       if (!s || !s.url) continue;
@@ -209,7 +240,8 @@
             ext: s.ext,
             label: s.label,
             title: s.title || document.title,
-            pageUrl: location.href
+            pageUrl: location.href,
+            videoQuality: s.videoQuality || null
           },
           (resp) => {
             if (toast) {

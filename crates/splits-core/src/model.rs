@@ -206,6 +206,8 @@ pub struct CaptureRequest {
     pub headers: HashMap<String, String>,
     pub max_segments: Option<u32>,
     pub start_immediately: Option<bool>,
+    /// Optional video quality preset for YouTube/video platforms ("best", "1080p", "720p", "480p", "audio")
+    pub video_quality: Option<String>,
 }
 
 #[derive(Debug, Clone)]

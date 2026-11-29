@@ -2,6 +2,12 @@
 
 All notable changes to **Splits** will be documented in this file.
 
+## [0.4.0] - 2026-11-29
+### Added
+- **YouTube & 1,000+ Video Sites Engine (Up to 4K, Zero HTTP 403)**: Integrated an auto-managed `yt-dlp` engine directly into `splits-core` (`%LOCALAPPDATA%\Splits\bin\yt-dlp.exe`, downloaded automatically on first use) supporting 16 concurrent fragments, live progress/speed/ETA reporting, and clean cancellation.
+- **Full YouTube Quality Picker**: The floating **"⬇ Download this video with Splits"** overlay on YouTube (plus TikTok, Vimeo, Twitch, Dailymotion) now offers **Best Quality (up to 4K)**, **1080p MP4**, **720p MP4**, **480p MP4**, and **Audio Only (M4A)** — solving YouTube's `signatureCipher` / `n`-challenge HTTP 403 Forbidden errors.
+- **Automated Changelog Release Notes**: GitHub Actions (`release.yml`) now automatically extracts each release's full changelog section from `CHANGELOG.md` and publishes it in the GitHub Release body (which also displays inside Splits' **Updates & Version History** modal).
+
 ## [0.3.2] - 2026-11-29
 ### Fixed
 - **Pause → Resume Crash**: Made `resume_download`, `resume_all`, and `refresh_url` async Tauri commands (and wrapped the system tray's `Resume All` in `tauri::async_runtime::spawn`) so `tokio::spawn` never runs outside a Tokio runtime, plus fixed a rapid Pause/Resume race in `active_runs`.

@@ -80,6 +80,34 @@ jobs:
           $lines | Out-File -FilePath release-artifacts/SHA256SUMS.txt -Encoding utf8
           Get-Content release-artifacts/SHA256SUMS.txt
 
+      - name: Build release notes from CHANGELOG.md
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $ver = "${{ steps.meta.outputs.version }}"
+          $changelog = Get-Content CHANGELOG.md -Raw
+          $pattern = "(?ms)^## \[$([regex]::Escape($ver))\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)"
+          $m = [regex]::Match($changelog, $pattern)
+          $section = if ($m.Success) { $m.Groups[1].Value.Trim() } else { "Release $tag" }
+
+          $body = @"
+          ## Splits $tag
+
+          High-speed, lightweight, open-source download manager written in **Rust** by **fakhrulhakimy** (MIT License).
+
+          ### What's New in $tag
+          $section
+
+          ---
+
+          ### Downloads
+          - **Windows Installer (`Splits_*_x64-setup.exe`)**: Installs Splits, creates Start Menu/Desktop shortcuts, and automatically registers the Native Messaging Host for **Brave**, **Microsoft Edge**, and **Google Chrome**.
+          - **Browser Extension (`Splits-Browser-Extension-*.zip`)**: Update directly inside Splits (**Updates → Update Extension**) or extract & load via `brave://extensions` / `edge://extensions`.
+          - **`SHA256SUMS.txt`**: Verify installer and extension archive integrity.
+          "@
+          $body | Out-File -FilePath release-artifacts/release-notes.md -Encoding utf8
+          Get-Content release-artifacts/release-notes.md
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -88,15 +116,7 @@ jobs:
           draft: false
           prerelease: false
           generate_release_notes: true
-          body: |
-            ## Splits ${{ steps.meta.outputs.tag }}
-
-            High-speed, lightweight, open-source download manager written in **Rust** by **fakhrulhakimy** (MIT License).
-
-            ### Downloads
-            - **Windows Installer (`Splits_*_x64-setup.exe`)**: Installs Splits, creates Start Menu/Desktop shortcuts, and automatically registers the Native Messaging Host for **Brave**, **Microsoft Edge**, and **Google Chrome**.
-            - **Browser Extension (`Splits-Browser-Extension-*.zip`)**: Extract and load via `brave://extensions` or `edge://extensions` (Enable **Developer mode** → **Load unpacked**). Also bundled inside your Splits install folder under `extension/`.
-            - **`SHA256SUMS.txt`**: Verify installer and extension archive integrity.
+          body_path: release-artifacts/release-notes.md
           files: |
             release-artifacts/*.exe
             release-artifacts/*.zip

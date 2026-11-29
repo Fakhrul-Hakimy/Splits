@@ -123,6 +123,11 @@ impl DownloadEngine {
             .clamp(1, 32);
         let start_now = req.start_immediately.unwrap_or(true);
 
+        let mut task_headers = req.headers;
+        if let Some(q) = req.video_quality {
+            task_headers.insert("X-Splits-Video-Quality".to_string(), q);
+        }
+
         let task = DownloadTask {
             id: Uuid::new_v4().to_string(),
             url: req.url,
@@ -147,7 +152,7 @@ impl DownloadEngine {
             etag: None,
             last_modified: None,
             mime_type: None,
-            headers: req.headers,
+            headers: task_headers,
             cookies: req.cookies,
             referer: req.referer,
             user_agent: req.user_agent,
@@ -376,6 +381,11 @@ impl DownloadEngine {
             t.clone()
         };
 
+        // Fast path: YouTube & supported video platforms use auto-managed yt-dlp (up to 4K, zero HTTP 403)
+        if crate::ytdlp::is_video_platform_url(&task.url) {
+            return self.execute_ytdlp_task(id, task, cancel).await;
+        }
+
         let headers = build_request_headers(
             task.referer.as_deref(),
             task.user_agent.as_deref(),
@@ -582,6 +592,127 @@ impl DownloadEngine {
                     t.eta_seconds = Some(0);
                     t.active_connections = 0;
                     t.segments = segs;
+                    t.status = DownloadStatus::Completed;
+                    t.completed_at = Some(Utc::now());
+                    self.db.upsert_task(t)?;
+                    let _ = self.events_tx.send(EngineEvent::TaskCompleted { task: t.clone() });
+                    let _ = self.events_tx.send(EngineEvent::TaskUpdated { task: t.clone() });
+                }
+                Ok(())
+            }
+        }
+    }
+
+    async fn execute_ytdlp_task(
+        &self,
+        id: &str,
+        mut task: DownloadTask,
+        cancel: CancellationToken,
+    ) -> Result<()> {
+        task.status = DownloadStatus::Downloading;
+        task.category = FileCategory::Videos;
+        {
+            self.tasks.write().unwrap().insert(id.to_string(), task.clone());
+            self.db.upsert_task(&task)?;
+            let _ = self.events_tx.send(EngineEvent::TaskUpdated { task: task.clone() });
+        }
+
+        let quality = task
+            .headers
+            .get("X-Splits-Video-Quality")
+            .cloned();
+        let progress = Arc::new(LiveProgress::new(0, vec![]));
+
+        let dl_fut = crate::ytdlp::download_with_ytdlp(
+            &task.url,
+            &task.save_dir,
+            quality.as_deref(),
+            task.max_segments,
+            Arc::clone(&progress),
+            cancel.clone(),
+            |total, fname| {
+                let mut tasks = self.tasks.write().unwrap();
+                if let Some(t) = tasks.get_mut(id) {
+                    if total > 0 {
+                        t.total_bytes = Some(total);
+                    }
+                    if let Some(name) = fname {
+                        t.filename = name;
+                    }
+                }
+            },
+        );
+        tokio::pin!(dl_fut);
+
+        let mut interval = tokio::time::interval(Duration::from_millis(250));
+        let mut last_tick = Instant::now();
+        let mut last_bytes: u64 = 0;
+        let mut smoothed_speed: f64 = 0.0;
+
+        let yt_result = loop {
+            tokio::select! {
+                res = &mut dl_fut => break res,
+                _ = interval.tick() => {
+                    let now = Instant::now();
+                    let dt = now.duration_since(last_tick).as_secs_f64().max(0.05);
+                    let (dl, active, _) = progress.snapshot();
+                    let delta = dl.saturating_sub(last_bytes);
+                    let inst = delta as f64 / dt;
+                    smoothed_speed = if smoothed_speed == 0.0 { inst } else { smoothed_speed * 0.65 + inst * 0.35 };
+                    let speed_bps = smoothed_speed as u64;
+                    last_tick = now;
+                    last_bytes = dl;
+
+                    let updated = {
+                        let mut tasks = self.tasks.write().unwrap();
+                        if let Some(t) = tasks.get_mut(id) {
+                            t.downloaded_bytes = dl;
+                            t.speed_bps = speed_bps;
+                            t.active_connections = active;
+                            t.eta_seconds = t.total_bytes.and_then(|tot| {
+                                if speed_bps > 0 && tot > dl { Some((tot - dl) / speed_bps) } else { None }
+                            });
+                            Some(t.clone())
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(t) = updated {
+                        let _ = self.events_tx.send(EngineEvent::TaskUpdated { task: t });
+                    }
+                }
+            }
+        };
+
+        match yt_result {
+            Err(EngineError::Cancelled) => {
+                let mut tasks = self.tasks.write().unwrap();
+                if let Some(t) = tasks.get_mut(id) {
+                    t.status = DownloadStatus::Paused;
+                    t.speed_bps = 0;
+                    t.active_connections = 0;
+                    let _ = self.db.upsert_task(t);
+                    let _ = self.events_tx.send(EngineEvent::TaskUpdated { task: t.clone() });
+                }
+                Ok(())
+            }
+            Err(e) => Err(e),
+            Ok(done) => {
+                let final_filename = done
+                    .final_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&task.filename)
+                    .to_string();
+                let mut tasks = self.tasks.write().unwrap();
+                if let Some(t) = tasks.get_mut(id) {
+                    t.file_path = done.final_path;
+                    t.filename = final_filename;
+                    t.total_bytes = Some(done.total_bytes);
+                    t.downloaded_bytes = done.total_bytes;
+                    t.speed_bps = 0;
+                    t.eta_seconds = Some(0);
+                    t.active_connections = 0;
                     t.status = DownloadStatus::Completed;
                     t.completed_at = Some(Utc::now());
                     self.db.upsert_task(t)?;
