@@ -2,6 +2,17 @@
 
 All notable changes to **Splits** will be documented in this file.
 
+## [0.2.0] - 2026-11-29
+### Added
+- **Updates & Version History Section**: Built-in **Updates** modal in the toolbar that checks GitHub Releases, displays both new update notes and all previous version logs, and lets you decide whether to **Update Now** or **Not Now**.
+- **Automatic Updates**: Configurable startup update checking (with live toolbar badge) and optional automatic silent background download & install (`/S` NSIS upgrade) with safe pause/flush of active downloads.
+
+### Performance
+- **Dedicated HTTP/1.1 TCP Sockets per Segment**: Eliminated single-socket HTTP/2 congestion-window contention so each segment gets its own independent TCP connection (`tcp_nodelay(true)`), matching/beating IDM multi-stream throughput.
+- **Instant Windows NTFS Sparse Files (`FSCTL_SET_SPARSE`)**: Eliminated multi-second NTFS synchronous zero-fill freezes when starting large downloads.
+- **1-RTT Segment Discovery**: Switched probing directly to `GET Range: bytes=0-0` with `Accept-Encoding: identity` (cuts startup segment-finding latency in half).
+- **512 KB Per-Worker Write Buffering**: Cuts Windows `WriteFile` syscalls and mutex locks by ~64x–128x; raised default streams to **16** with faster work-stealing (`256 KB` threshold).
+
 ## [0.1.0] - 2026-11-29
 ### Added
 - **Rust Download Engine (`splits-core`)**: Async multi-segment downloading (1–32 streams) with dynamic work-stealing, zero-merge direct positional file writes (`.splits.part`), crash-safe SQLite resume, `If-Range`/`ETag` validation, token-bucket rate limiter, expired URL refresh, and SHA-256/MD5 checksum verification.

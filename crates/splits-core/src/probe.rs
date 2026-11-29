@@ -1,6 +1,10 @@
 use crate::model::{EngineError, ProbeInfo, Result};
 use percent_encoding::percent_decode_str;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, COOKIE, ETAG, LAST_MODIFIED, RANGE, REFERER, USER_AGENT};
+use reqwest::header::{
+    HeaderMap, HeaderName, HeaderValue, ACCEPT_ENCODING, ACCEPT_RANGES, CONTENT_DISPOSITION,
+    CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, COOKIE, ETAG, LAST_MODIFIED, RANGE, REFERER,
+    USER_AGENT,
+};
 use reqwest::Client;
 use std::collections::HashMap;
 use url::Url;
@@ -33,10 +37,15 @@ pub fn build_request_headers(
             }
         }
     }
+    // Ensure raw byte ranges without server-side re-compression (which disables Accept-Ranges on many CDNs)
+    map.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
     for (k, v) in extra {
         let lower = k.to_ascii_lowercase();
-        // Avoid duplicating or conflicting with Range / Host / Content-Length
-        if matches!(lower.as_str(), "host" | "range" | "content-length" | "connection") {
+        // Avoid duplicating or conflicting with Range / Host / Content-Length / Accept-Encoding
+        if matches!(
+            lower.as_str(),
+            "host" | "range" | "content-length" | "connection" | "accept-encoding"
+        ) {
             continue;
         }
         if let (Ok(name), Ok(val)) = (
@@ -57,42 +66,38 @@ pub async fn probe_url(
 ) -> Result<ProbeInfo> {
     Url::parse(url).map_err(|e| EngineError::InvalidUrl(e.to_string()))?;
 
-    // 1. Try HEAD first (fast, zero payload)
-    let head_res = client.head(url).headers(headers.clone()).send().await;
-    if let Ok(resp) = head_res {
-        if resp.status().is_success() {
-            let final_url = resp.url().to_string();
-            let resp_headers = resp.headers();
-            let total_bytes = resp_headers
-                .get(CONTENT_LENGTH)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.parse::<u64>().ok());
-            let accept_ranges = resp_headers
-                .get(ACCEPT_RANGES)
-                .and_then(|v| v.to_str().ok())
-                .map(|s| s.eq_ignore_ascii_case("bytes"))
-                .unwrap_or(false);
-
-            // If HEAD gave us both length and range support, we're done!
-            if total_bytes.is_some() && accept_ranges {
-                return Ok(extract_probe_info(
-                    final_url,
-                    resp_headers,
-                    total_bytes,
-                    true,
-                    suggested_filename,
-                ));
-            }
-        }
-    }
-
-    // 2. Fallback: GET with Range: bytes=0-0 (works on servers that block HEAD or omit Accept-Ranges on HEAD)
+    // Fast 1-RTT probe: GET with Range: bytes=0-0 immediately reveals total size,
+    // Range support, ETag, Last-Modified, Content-Disposition, and final redirect URL
+    // without wasting a round-trip on HEAD (which many CDNs reject or omit Accept-Ranges on).
     let mut range_headers = headers.clone();
     range_headers.insert(RANGE, HeaderValue::from_static("bytes=0-0"));
     let resp = client.get(url).headers(range_headers).send().await?;
     let status = resp.status();
 
-    if !status.is_success() && status.as_u16() != 206 {
+    // Some strict servers return 416 for 0-0 on 0-byte files or reject Range on probe -> fallback to HEAD
+    if status.as_u16() == 416 || (!status.is_success() && status.as_u16() != 206) {
+        if let Ok(head_resp) = client.head(url).headers(headers.clone()).send().await {
+            if head_resp.status().is_success() {
+                let final_url = head_resp.url().to_string();
+                let resp_headers = head_resp.headers();
+                let total_bytes = resp_headers
+                    .get(CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.parse::<u64>().ok());
+                let accept_ranges = resp_headers
+                    .get(ACCEPT_RANGES)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.eq_ignore_ascii_case("bytes"))
+                    .unwrap_or(false);
+                return Ok(extract_probe_info(
+                    final_url,
+                    resp_headers,
+                    total_bytes,
+                    accept_ranges && total_bytes.is_some(),
+                    suggested_filename,
+                ));
+            }
+        }
         return Err(EngineError::HttpStatus {
             status: status.as_u16(),
             message: status.canonical_reason().unwrap_or("Error").to_string(),
@@ -103,7 +108,6 @@ pub async fn probe_url(
     let resp_headers = resp.headers();
 
     let (total_bytes, supports_range) = if status.as_u16() == 206 {
-        // Parse Content-Range: bytes 0-0/12345
         let total = resp_headers
             .get(CONTENT_RANGE)
             .and_then(|v| v.to_str().ok())

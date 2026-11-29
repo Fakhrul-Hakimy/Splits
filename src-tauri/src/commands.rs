@@ -1,8 +1,12 @@
 use crate::AppState;
 use serde::Serialize;
-use splits_core::{compute_checksums, AppConfig, CaptureRequest, ChecksumResult, DownloadTask};
+use splits_core::{
+    check_for_updates as core_check_updates, compute_checksums, download_update_installer,
+    launch_installer, AppConfig, CaptureRequest, ChecksumResult, DownloadTask, UpdateCheckResult,
+    UpdateProgress,
+};
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -174,4 +178,45 @@ pub fn open_extension_folder(app: AppHandle) -> Result<String, String> {
             .map_err(|e| e.to_string())?;
     }
     Ok(dir_str)
+}
+
+#[tauri::command]
+pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
+    core_check_updates(env!("CARGO_PKG_VERSION"))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn install_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    installer_url: String,
+    installer_name: String,
+    silent: bool,
+) -> Result<(), String> {
+    let handle = app.clone();
+    let installer_path =
+        download_update_installer(&installer_url, &installer_name, move |progress| {
+            let _ = handle.emit("splits://update-progress", &progress);
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let _ = app.emit(
+        "splits://update-progress",
+        &UpdateProgress {
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: 100.0,
+            stage: "launching".to_string(),
+        },
+    );
+
+    // Pause active downloads cleanly so SQLite state is flushed before upgrade
+    state.engine.pause_all();
+
+    launch_installer(&installer_path, silent).map_err(|e| e.to_string())?;
+    app.exit(0);
+    Ok(())
 }

@@ -56,6 +56,41 @@ pub fn run() {
                 }
             });
 
+            // Automatic background update check (and optional silent auto-update)
+            let upd_handle = app.handle().clone();
+            let upd_engine = Arc::clone(&engine);
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                let cfg = upd_engine.get_config();
+                if !cfg.auto_check_updates {
+                    return;
+                }
+                if let Ok(result) = splits_core::check_for_updates(env!("CARGO_PKG_VERSION")).await {
+                    let _ = upd_handle.emit("splits://update-checked", &result);
+                    if cfg.auto_install_updates && result.update_available {
+                        if let Some(rel) = result.latest_release {
+                            if let (Some(url), Some(name)) = (rel.installer_url, rel.installer_name) {
+                                let prog_handle = upd_handle.clone();
+                                if let Ok(path) = splits_core::download_update_installer(
+                                    &url,
+                                    &name,
+                                    move |p| {
+                                        let _ = prog_handle.emit("splits://update-progress", &p);
+                                    },
+                                )
+                                .await
+                                {
+                                    upd_engine.pause_all();
+                                    if splits_core::launch_installer(&path, true).is_ok() {
+                                        upd_handle.exit(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+
             // Build System Tray
             let show_item = MenuItem::with_id(app, "show", "Show Splits", true, None::<&str>)?;
             let pause_all_item =
@@ -141,6 +176,8 @@ pub fn run() {
             commands::open_downloaded_file,
             commands::get_app_info,
             commands::open_extension_folder,
+            commands::check_for_updates,
+            commands::install_update,
         ])
         .run(tauri::generate_context!())
         .expect("Error while running Splits");

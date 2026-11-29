@@ -1,6 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AppConfig, AppInfo, ChecksumResult, DownloadTask, EngineEvent } from "./types";
+import type {
+  AppConfig,
+  AppInfo,
+  ChecksumResult,
+  DownloadTask,
+  EngineEvent,
+  UpdateCheckResult,
+  UpdateProgress,
+} from "./types";
 
 type FilterKey =
   | "all"
@@ -20,8 +28,13 @@ const state = {
   search: "",
   config: null as AppConfig | null,
   appInfo: null as AppInfo | null,
-  modal: null as null | "add" | "settings" | "extension" | "about" | "refresh" | "checksum",
+  modal: null as null | "add" | "settings" | "extension" | "about" | "refresh" | "checksum" | "updates",
   checksumResult: null as ChecksumResult | null,
+  updateInfo: null as UpdateCheckResult | null,
+  updateChecking: false,
+  updateError: null as string | null,
+  updateProgress: null as UpdateProgress | null,
+  updateInstalling: false,
 };
 
 function formatBytes(bytes: number | null | undefined): string {
@@ -121,6 +134,10 @@ function render() {
           ${selected && (selected.status === "failed" || selected.status === "paused") ? `<button class="btn" id="btn-refresh-url">Refresh URL</button>` : ""}
         </div>
         <div class="toolbar-group">
+          <button class="btn ${state.updateInfo?.updateAvailable ? "btn-has-update" : ""}" id="btn-updates">
+            ${state.updateInfo?.updateAvailable ? `<span class="update-dot"></span>` : ""}
+            Updates
+          </button>
           <button class="btn" id="btn-extension">Browser Extension</button>
           <button class="btn" id="btn-settings">Settings</button>
           <button class="btn" id="btn-about">About</button>
@@ -338,6 +355,14 @@ function renderModal(): string {
             <input id="set-capture" type="checkbox" ${c.captureEnabled ? "checked" : ""} />
             Enable automatic browser download capture
           </label>
+          <label class="checkbox-row">
+            <input id="set-autocheck" type="checkbox" ${c.autoCheckUpdates ? "checked" : ""} />
+            Automatically check for updates on startup
+          </label>
+          <label class="checkbox-row">
+            <input id="set-autoinstall" type="checkbox" ${c.autoInstallUpdates ? "checked" : ""} />
+            Automatically download & install updates in background
+          </label>
           <div class="modal-actions">
             <button class="btn" id="modal-close">Cancel</button>
             <button class="btn btn-primary" id="modal-settings-save">Save Settings</button>
@@ -416,6 +441,120 @@ function renderModal(): string {
     `;
   }
 
+  if (state.modal === "updates") {
+    const info = state.updateInfo;
+    const curVer = state.appInfo?.version ?? "0.1.0";
+    const cfg = state.config;
+    const latest = info?.latestRelease;
+    const prog = state.updateProgress;
+
+    const releaseCards =
+      info && info.releases.length > 0
+        ? info.releases
+            .map((rel) => {
+              const isNew = info.updateAvailable && rel.version === info.latestVersion;
+              const isCurrent = rel.version === curVer;
+              const badge = isNew
+                ? `<span class="status-pill status-completed">New Update</span>`
+                : isCurrent
+                  ? `<span class="status-pill status-downloading">Installed</span>`
+                  : `<span class="status-pill status-queued">Previous</span>`;
+              const dateStr = rel.publishedAt ? rel.publishedAt.slice(0, 10) : "";
+              return `
+                <div class="release-card ${isNew ? "is-new" : ""}">
+                  <div class="release-card-header">
+                    <div><strong>${escapeHtml(rel.name)}</strong> <span style="color:var(--text-muted);font-size:11.5px;">(${escapeHtml(rel.tagName)} • ${dateStr})</span></div>
+                    ${badge}
+                  </div>
+                  <div class="release-notes">${escapeHtml(rel.notes || "No release notes provided.")}</div>
+                </div>
+              `;
+            })
+            .join("")
+        : `<p style="color:var(--text-muted);font-size:12px;">Click <strong>Check for Updates</strong> to load the latest release and previous version logs from GitHub.</p>`;
+
+    return `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal modal-wide">
+          <h2>Updates & Version History</h2>
+
+          <div class="update-status-card">
+            <div>
+              <div>Installed Version: <strong>v${escapeHtml(curVer)}</strong></div>
+              <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">
+                ${
+                  state.updateChecking
+                    ? "Checking GitHub Releases..."
+                    : state.updateError
+                      ? `Check failed: ${escapeHtml(state.updateError)}`
+                      : info
+                        ? info.updateAvailable
+                          ? `New version v${escapeHtml(info.latestVersion)} is available!`
+                          : `You are up to date (v${escapeHtml(info.latestVersion)}).`
+                        : "Not checked yet."
+                }
+              </div>
+            </div>
+            <button class="btn" id="btn-check-updates" ${state.updateChecking || state.updateInstalling ? "disabled" : ""}>
+              ${state.updateChecking ? "Checking..." : "Check for Updates"}
+            </button>
+          </div>
+
+          ${
+            info?.updateAvailable && latest
+              ? `<div class="update-banner">
+                  <div class="update-banner-top">
+                    <div>
+                      <strong>Update Available: v${escapeHtml(latest.version)}</strong>
+                      ${latest.installerSize ? `<span style="color:var(--text-muted);font-size:11.5px;margin-left:6px;">(${formatBytes(latest.installerSize)})</span>` : ""}
+                    </div>
+                    <div class="toolbar-group">
+                      <button class="btn" id="btn-skip-update" ${state.updateInstalling ? "disabled" : ""}>Not Now</button>
+                      <button class="btn btn-primary" id="btn-install-update" ${state.updateInstalling || !latest.installerUrl ? "disabled" : ""}>
+                        ${state.updateInstalling ? "Updating..." : "Update Now"}
+                      </button>
+                    </div>
+                  </div>
+                  ${
+                    prog
+                      ? `<div class="progress-bar-bg" style="width:100%;margin-top:6px;">
+                           <div class="progress-bar-fill" style="width:${prog.percent.toFixed(1)}%"></div>
+                         </div>
+                         <div class="progress-meta" style="margin-top:4px;">
+                           ${prog.stage === "launching" ? "Launching installer..." : `Downloading update: ${prog.percent.toFixed(1)}% (${formatBytes(prog.downloadedBytes)})`}
+                         </div>`
+                      : ""
+                  }
+                </div>`
+              : ""
+          }
+
+          ${
+            cfg
+              ? `<label class="checkbox-row">
+                   <input id="upd-autocheck" type="checkbox" ${cfg.autoCheckUpdates ? "checked" : ""} />
+                   Automatically check for updates on startup
+                 </label>
+                 <label class="checkbox-row">
+                   <input id="upd-autoinstall" type="checkbox" ${cfg.autoInstallUpdates ? "checked" : ""} />
+                   Automatically download & install updates without asking
+                 </label>`
+              : ""
+          }
+
+          <div style="font-size:12px;font-weight:600;color:var(--text-muted);margin-top:10px;">
+            Release & Previous Version Logs
+          </div>
+          <div class="release-list">${releaseCards}</div>
+
+          <div class="modal-actions">
+            <button class="btn btn-primary" id="modal-close">Close</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   if (state.modal === "about") {
     return `
       <div class="modal-backdrop" id="modal-backdrop">
@@ -453,6 +592,50 @@ function bindEvents() {
     state.config = await invoke<AppConfig>("get_settings");
     state.modal = "settings";
     render();
+  });
+  document.getElementById("btn-updates")?.addEventListener("click", async () => {
+    state.modal = "updates";
+    render();
+    if (!state.updateInfo && !state.updateChecking) {
+      await runUpdateCheck();
+    }
+  });
+  document.getElementById("btn-check-updates")?.addEventListener("click", async () => {
+    await runUpdateCheck();
+  });
+  document.getElementById("btn-skip-update")?.addEventListener("click", () => {
+    state.modal = null;
+    render();
+  });
+  document.getElementById("btn-install-update")?.addEventListener("click", async () => {
+    const latest = state.updateInfo?.latestRelease;
+    if (!latest?.installerUrl || !latest?.installerName) return;
+    state.updateInstalling = true;
+    state.updateProgress = { downloadedBytes: 0, totalBytes: latest.installerSize, percent: 0, stage: "downloading" };
+    render();
+    try {
+      await invoke("install_update", {
+        installerUrl: latest.installerUrl,
+        installerName: latest.installerName,
+        silent: false,
+      });
+    } catch (err) {
+      state.updateInstalling = false;
+      state.updateError = String(err);
+      render();
+    }
+  });
+  document.getElementById("upd-autocheck")?.addEventListener("change", async (e) => {
+    if (!state.config) return;
+    state.config = await invoke<AppConfig>("update_settings", {
+      config: { ...state.config, autoCheckUpdates: (e.target as HTMLInputElement).checked },
+    });
+  });
+  document.getElementById("upd-autoinstall")?.addEventListener("change", async (e) => {
+    if (!state.config) return;
+    state.config = await invoke<AppConfig>("update_settings", {
+      config: { ...state.config, autoInstallUpdates: (e.target as HTMLInputElement).checked },
+    });
   });
   document.getElementById("btn-extension")?.addEventListener("click", () => {
     state.modal = "extension";
@@ -592,6 +775,8 @@ function bindEvents() {
       categorizeByType: (document.getElementById("set-categorize") as HTMLInputElement).checked,
       minimizeToTray: (document.getElementById("set-tray") as HTMLInputElement).checked,
       captureEnabled: (document.getElementById("set-capture") as HTMLInputElement).checked,
+      autoCheckUpdates: (document.getElementById("set-autocheck") as HTMLInputElement).checked,
+      autoInstallUpdates: (document.getElementById("set-autoinstall") as HTMLInputElement).checked,
     };
     state.config = await invoke<AppConfig>("update_settings", { config: updated });
     state.modal = null;
@@ -611,11 +796,35 @@ function bindEvents() {
   });
 }
 
+async function runUpdateCheck() {
+  state.updateChecking = true;
+  state.updateError = null;
+  render();
+  try {
+    state.updateInfo = await invoke<UpdateCheckResult>("check_for_updates");
+  } catch (err) {
+    state.updateError = String(err);
+  } finally {
+    state.updateChecking = false;
+    render();
+  }
+}
+
 async function bootstrap() {
   state.appInfo = await invoke<AppInfo>("get_app_info");
   state.config = await invoke<AppConfig>("get_settings");
   state.tasks = await invoke<DownloadTask[]>("list_downloads");
   render();
+
+  await listen<UpdateCheckResult>("splits://update-checked", (event) => {
+    state.updateInfo = event.payload;
+    render();
+  });
+
+  await listen<UpdateProgress>("splits://update-progress", (event) => {
+    state.updateProgress = event.payload;
+    render();
+  });
 
   await listen<EngineEvent>("splits://engine-event", (event) => {
     const ev = event.payload;

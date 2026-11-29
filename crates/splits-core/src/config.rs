@@ -2,6 +2,10 @@ use crate::model::{FileCategory, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -18,6 +22,10 @@ pub struct AppConfig {
     pub min_capture_size_bytes: u64,
     pub capture_extensions: Vec<String>,
     pub excluded_domains: Vec<String>,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub auto_install_updates: bool,
 }
 
 impl Default for AppConfig {
@@ -27,7 +35,7 @@ impl Default for AppConfig {
             download_dir,
             categorize_by_type: false,
             max_concurrent_downloads: 4,
-            default_segments: 8,
+            default_segments: 16,
             global_speed_limit_bps: 0,
             ipc_port: 45981,
             minimize_to_tray: true,
@@ -43,6 +51,8 @@ impl Default for AppConfig {
             .map(String::from)
             .collect(),
             excluded_domains: vec![],
+            auto_check_updates: true,
+            auto_install_updates: false,
         }
     }
 }

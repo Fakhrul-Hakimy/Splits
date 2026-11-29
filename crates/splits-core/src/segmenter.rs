@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-const MIN_SEGMENT_SIZE: u64 = 256 * 1024; // 256 KB
-const STEAL_THRESHOLD: u64 = 512 * 1024; // 512 KB
+const MIN_SEGMENT_SIZE: u64 = 128 * 1024; // 128 KB
+const STEAL_THRESHOLD: u64 = 256 * 1024; // 256 KB
+const WRITE_BUFFER_SIZE: usize = 512 * 1024; // 512 KB per-worker write buffer
 const MAX_RETRIES: u32 = 5;
 
 pub struct SegmentRunConfig {
@@ -360,13 +361,40 @@ async fn download_segment_with_retry(
             }
         }
 
-        // Stream chunks directly to exact file offsets
+        // Stream chunks into a 512 KB per-worker write buffer before flushing to disk.
+        // This cuts Windows WriteFile syscalls & mutex locks by ~64x-128x.
         let mut stream = resp.bytes_stream();
         let mut stream_failed = false;
+        let mut write_buf: Vec<u8> = Vec::with_capacity(WRITE_BUFFER_SIZE);
+        let mut buf_start_offset: u64 = start_offset;
+        let mut cursor_offset: u64 = start_offset;
+        let mut cached_end_byte: u64 = end_byte;
+        let mut chunks_since_sync: u32 = 0;
+
+        let flush_buffer = |buf: &mut Vec<u8>,
+                            start_off: &mut u64,
+                            file: &PositionalFile,
+                            progress: &LiveProgress,
+                            seg_idx: usize|
+         -> Result<()> {
+            if buf.is_empty() {
+                return Ok(());
+            }
+            let len = buf.len() as u64;
+            file.write_all_at(*start_off, buf)?;
+            buf.clear();
+            *start_off += len;
+            let mut segs = progress.segments.lock().unwrap();
+            segs[seg_idx].downloaded_bytes += len;
+            Ok(())
+        };
 
         loop {
             let next_chunk = tokio::select! {
-                _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+                _ = cancel.cancelled() => {
+                    let _ = flush_buffer(&mut write_buf, &mut buf_start_offset, file, progress, seg_idx);
+                    return Err(EngineError::Cancelled);
+                }
                 item = stream.next() => item,
             };
 
@@ -386,36 +414,43 @@ async fn download_segment_with_retry(
                 continue;
             }
 
-            // Re-check current offset and end_byte in case work-stealing shrank our segment
-            let (write_offset, allowed) = {
+            // Periodically refresh end_byte in case work-stealing shrank our segment
+            chunks_since_sync += 1;
+            if chunks_since_sync >= 8 || cursor_offset + chunk.len() as u64 > cached_end_byte {
+                chunks_since_sync = 0;
                 let segs = progress.segments.lock().unwrap();
-                let seg = &segs[seg_idx];
-                (seg.current_offset(), seg.remaining_bytes())
-            };
+                cached_end_byte = segs[seg_idx].end_byte;
+            }
 
-            if allowed == 0 {
+            if cursor_offset > cached_end_byte {
+                flush_buffer(&mut write_buf, &mut buf_start_offset, file, progress, seg_idx)?;
                 return Ok(());
             }
 
+            let allowed = cached_end_byte - cursor_offset + 1;
             let to_write = (chunk.len() as u64).min(allowed) as usize;
-            file.write_all_at(write_offset, &chunk[..to_write])?;
+            write_buf.extend_from_slice(&chunk[..to_write]);
+            cursor_offset += to_write as u64;
 
-            let segment_done = {
-                let mut segs = progress.segments.lock().unwrap();
-                let seg = &mut segs[seg_idx];
-                seg.downloaded_bytes += to_write as u64;
-                seg.remaining_bytes() == 0
-            };
             progress
                 .downloaded_bytes
                 .fetch_add(to_write as u64, Ordering::Relaxed);
 
-            rate_limiter.acquire(to_write as u64).await;
+            if write_buf.len() >= WRITE_BUFFER_SIZE {
+                flush_buffer(&mut write_buf, &mut buf_start_offset, file, progress, seg_idx)?;
+            }
 
-            if segment_done {
+            if rate_limiter.get_limit() > 0 {
+                rate_limiter.acquire(to_write as u64).await;
+            }
+
+            if cursor_offset > cached_end_byte {
+                flush_buffer(&mut write_buf, &mut buf_start_offset, file, progress, seg_idx)?;
                 return Ok(());
             }
         }
+
+        flush_buffer(&mut write_buf, &mut buf_start_offset, file, progress, seg_idx)?;
 
         let remaining = {
             let segs = progress.segments.lock().unwrap();

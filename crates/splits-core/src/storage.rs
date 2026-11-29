@@ -5,8 +5,44 @@ use std::sync::Arc;
 
 #[cfg(windows)]
 use std::os::windows::fs::FileExt;
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
 #[cfg(unix)]
 use std::os::unix::fs::FileExt;
+
+#[cfg(windows)]
+fn mark_sparse_file(file: &File) {
+    // FSCTL_SET_SPARSE = 0x000900C4
+    // Prevents Windows NTFS from synchronously zero-filling gigabytes when segments
+    // write near the end of a pre-allocated .splits.part file.
+    const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn DeviceIoControl(
+            hDevice: *mut std::ffi::c_void,
+            dwIoControlCode: u32,
+            lpInBuffer: *const std::ffi::c_void,
+            nInBufferSize: u32,
+            lpOutBuffer: *mut std::ffi::c_void,
+            nOutBufferSize: u32,
+            lpBytesReturned: *mut u32,
+            lpOverlapped: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+    let mut bytes_returned: u32 = 0;
+    unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_SET_SPARSE,
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut bytes_returned,
+            std::ptr::null_mut(),
+        );
+    }
+}
 
 /// Direct positional file writer backed by `<target>.splits.part`.
 /// Multiple concurrent segment workers write directly to their byte offsets
@@ -34,6 +70,9 @@ impl PositionalFile {
             .read(true)
             .write(true)
             .open(&part_path)?;
+
+        #[cfg(windows)]
+        mark_sparse_file(&file);
 
         if let Some(size) = total_size {
             let current_len = file.metadata()?.len();

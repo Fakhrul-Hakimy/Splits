@@ -8,6 +8,7 @@ pub mod scheduler;
 pub mod segmenter;
 pub mod storage;
 pub mod throttle;
+pub mod updater;
 
 pub use config::AppConfig;
 pub use integrity::{compute_checksums, ChecksumResult};
@@ -17,6 +18,10 @@ pub use model::{
     SegmentState,
 };
 pub use scheduler::DownloadEngine;
+pub use updater::{
+    check_for_updates, download_update_installer, launch_installer, ReleaseEntry,
+    UpdateCheckResult, UpdateProgress,
+};
 
 #[cfg(test)]
 mod integration_tests {

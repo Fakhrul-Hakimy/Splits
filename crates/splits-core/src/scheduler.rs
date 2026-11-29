@@ -46,9 +46,13 @@ impl DownloadEngine {
         }
 
         let client = Client::builder()
-            .pool_max_idle_per_host(32)
+            // Force HTTP/1.1 so each segment opens its own dedicated TCP socket & congestion window
+            // (avoids HTTP/2 multiplexing all segments onto a single slow TCP connection).
+            .http1_only()
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(64)
             .tcp_keepalive(Duration::from_secs(30))
-            .connect_timeout(Duration::from_secs(20))
+            .connect_timeout(Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::limited(10))
             .build()?;
 

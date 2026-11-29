@@ -62,6 +62,37 @@ export interface AppConfig {
   minCaptureSizeBytes: number;
   captureExtensions: string[];
   excludedDomains: string[];
+  autoCheckUpdates: boolean;
+  autoInstallUpdates: boolean;
+}
+
+export interface ReleaseEntry {
+  version: string;
+  tagName: string;
+  name: string;
+  notes: string;
+  publishedAt: string;
+  htmlUrl: string;
+  isPrerelease: boolean;
+  installerUrl: string | null;
+  installerName: string | null;
+  installerSize: number | null;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  latestRelease: ReleaseEntry | null;
+  releases: ReleaseEntry[];
+  checkedAt: string;
+}
+
+export interface UpdateProgress {
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number;
+  stage: string;
 }
 
 export interface AppInfo {
