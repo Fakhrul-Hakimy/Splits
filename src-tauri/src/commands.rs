@@ -53,8 +53,9 @@ pub fn pause_all(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-pub async fn resume_all(state: State<'_, AppState>) {
+pub async fn resume_all(state: State<'_, AppState>) -> Result<(), String> {
     state.engine.resume_all();
+    Ok(())
 }
 
 #[tauri::command]
