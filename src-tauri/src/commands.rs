@@ -43,7 +43,7 @@ pub fn pause_download(state: State<'_, AppState>, id: String) -> Result<(), Stri
 }
 
 #[tauri::command]
-pub fn resume_download(state: State<'_, AppState>, id: String) -> Result<(), String> {
+pub async fn resume_download(state: State<'_, AppState>, id: String) -> Result<(), String> {
     state.engine.resume_download(&id).map_err(|e| e.to_string())
 }
 
@@ -53,7 +53,7 @@ pub fn pause_all(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-pub fn resume_all(state: State<'_, AppState>) {
+pub async fn resume_all(state: State<'_, AppState>) {
     state.engine.resume_all();
 }
 
@@ -70,7 +70,7 @@ pub fn delete_download(
 }
 
 #[tauri::command]
-pub fn refresh_url(
+pub async fn refresh_url(
     state: State<'_, AppState>,
     id: String,
     new_url: String,

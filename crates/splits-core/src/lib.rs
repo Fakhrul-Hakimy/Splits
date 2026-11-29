@@ -223,4 +223,51 @@ mod integration_tests {
             .unwrap();
         assert_eq!(checksum.matches_expected, Some(true));
     }
+
+    #[tokio::test]
+    async fn pause_and_resume_completes_cleanly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let dl_dir = tmp.path().join("downloads");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+
+        let (url, expected_sha) = spawn_test_server(2 * 1024 * 1024 + 99, None, true).await;
+        let engine = DownloadEngine::new(data_dir).unwrap();
+        let mut rx = engine.subscribe();
+
+        // Start paused, then resume, then pause, then resume
+        let task = engine
+            .add_download(CaptureRequest {
+                url,
+                save_dir: Some(dl_dir),
+                max_segments: Some(8),
+                start_immediately: Some(false),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        engine.resume_download(&task.id).unwrap();
+        engine.pause_download(&task.id).unwrap();
+        engine.resume_download(&task.id).unwrap();
+
+        let completed = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            loop {
+                match rx.recv().await {
+                    Ok(EngineEvent::TaskCompleted { task: t }) if t.id == task.id => return t,
+                    Ok(EngineEvent::TaskFailed { id, error }) if id == task.id => {
+                        panic!("Resume download failed: {error}");
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for resumed download completion");
+
+        let checksum = compute_checksums(completed.file_path, Some(expected_sha.clone()))
+            .await
+            .unwrap();
+        assert_eq!(checksum.matches_expected, Some(true));
+    }
 }

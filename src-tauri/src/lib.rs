@@ -117,7 +117,12 @@ pub fn run() {
                         }
                     }
                     "pause_all" => tray_engine.pause_all(),
-                    "resume_all" => tray_engine.resume_all(),
+                    "resume_all" => {
+                        let eng = Arc::clone(&tray_engine);
+                        tauri::async_runtime::spawn(async move {
+                            eng.resume_all();
+                        });
+                    }
                     "quit" => {
                         tray_engine.pause_all();
                         app.exit(0);

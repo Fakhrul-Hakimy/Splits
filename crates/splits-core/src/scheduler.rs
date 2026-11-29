@@ -18,8 +18,11 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 struct ActiveRun {
+    run_id: u64,
     cancel: CancellationToken,
 }
+
+static NEXT_RUN_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 pub struct DownloadEngine {
     data_dir: PathBuf,
@@ -305,6 +308,7 @@ impl DownloadEngine {
 
     fn spawn_task_runner(self: &Arc<Self>, id: String) {
         let cancel = CancellationToken::new();
+        let run_id = NEXT_RUN_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         {
             let mut runs = self.active_runs.write().unwrap();
             if runs.contains_key(&id) {
@@ -313,6 +317,7 @@ impl DownloadEngine {
             runs.insert(
                 id.clone(),
                 ActiveRun {
+                    run_id,
                     cancel: cancel.clone(),
                 },
             );
@@ -321,7 +326,12 @@ impl DownloadEngine {
         let engine = Arc::clone(self);
         tokio::spawn(async move {
             let result = engine.execute_task(&id, cancel.clone()).await;
-            engine.active_runs.write().unwrap().remove(&id);
+            {
+                let mut runs = engine.active_runs.write().unwrap();
+                if runs.get(&id).map(|r| r.run_id) == Some(run_id) {
+                    runs.remove(&id);
+                }
+            }
 
             if let Err(err) = result {
                 if matches!(err, EngineError::Cancelled) {

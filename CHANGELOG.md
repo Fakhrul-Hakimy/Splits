@@ -2,6 +2,11 @@
 
 All notable changes to **Splits** will be documented in this file.
 
+## [0.3.2] - 2026-11-29
+### Fixed
+- **Pause → Resume Crash**: Made `resume_download`, `resume_all`, and `refresh_url` async Tauri commands (and wrapped the system tray's `Resume All` in `tauri::async_runtime::spawn`) so `tokio::spawn` never runs outside a Tokio runtime, plus fixed a rapid Pause/Resume race in `active_runs`.
+- **YouTube Floating Video Download Button**: Added a `MAIN`-world player bridge (`yt_bridge.js`) and `onBeforeRequest` sniffer so YouTube's formats/qualities are detected reliably and the **"⬇ Download this video with Splits"** bar anchors cleanly to the top-right of the video player.
+
 ## [0.3.0] - 2026-11-29
 ### Performance
 - **Dedicated OS Disk-Writer Thread Channel**: Decoupled NTFS positional disk writes from Tokio network workers using 1 MB per-worker async buffers — network sockets never stall waiting on disk I/O.
