@@ -122,6 +122,50 @@ chrome.webRequest.onBeforeSendHeaders.addListener(
   ["requestHeaders", "extraHeaders"]
 );
 
+// Fast pre-header sniffer: catches YouTube videoplayback (including SABR/POST) & .m3u8 immediately
+chrome.webRequest.onBeforeRequest.addListener(
+  (details) => {
+    if (details.tabId < 0 || !details.url.startsWith("http")) return;
+    const url = details.url;
+    if (url.includes("googlevideo.com/videoplayback")) {
+      try {
+        const parsed = new URL(url);
+        const itag = parseInt(parsed.searchParams.get("itag") || "0", 10);
+        if (!itag) return;
+        const clen = parseInt(parsed.searchParams.get("clen") || "0", 10);
+        const mime = parsed.searchParams.get("mime") || "";
+        parsed.searchParams.delete("range");
+        parsed.searchParams.delete("rn");
+        parsed.searchParams.delete("rbuf");
+        const meta = YT_ITAGS[itag] || {
+          label: mime.includes("audio") ? `Audio (itag ${itag})` : `Video (itag ${itag})`,
+          ext: mime.includes("webm") ? "webm" : mime.includes("audio") ? "m4a" : "mp4",
+          quality: 0,
+          kind: mime.includes("audio") ? "audio" : "video"
+        };
+        const entry = {
+          key: `yt-${itag}-${clen}`,
+          url: parsed.toString(),
+          label: meta.label,
+          ext: meta.ext,
+          kind: meta.kind,
+          quality: meta.quality,
+          size: clen,
+          mime,
+          isHls: false
+        };
+        if (!tabMedia.has(details.tabId)) tabMedia.set(details.tabId, new Map());
+        const map = tabMedia.get(details.tabId);
+        if (!map.has(entry.key)) {
+          map.set(entry.key, entry);
+          notifyTabMedia(details.tabId);
+        }
+      } catch {}
+    }
+  },
+  { urls: ["*://*.googlevideo.com/videoplayback*"] }
+);
+
 // IDM-style Network Media Sniffer (YouTube videoplayback, HLS .m3u8, MP4/WebM/Audio streams)
 chrome.webRequest.onHeadersReceived.addListener(
   (details) => {
@@ -408,6 +452,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (tabId != null) {
       tabMedia.delete(tabId);
       chrome.action.setBadgeText({ tabId, text: "" });
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+  if (msg.type === "registerPageMedia") {
+    const tabId = sender.tab?.id;
+    if (tabId != null && Array.isArray(msg.streams)) {
+      if (!tabMedia.has(tabId)) tabMedia.set(tabId, new Map());
+      const map = tabMedia.get(tabId);
+      for (const s of msg.streams) {
+        if (s?.key && s?.url && !map.has(s.key)) {
+          map.set(s.key, s);
+        }
+      }
+      const count = map.size;
+      chrome.action.setBadgeText({ tabId, text: count > 0 ? String(count) : "" });
+      chrome.action.setBadgeBackgroundColor({ tabId, color: "#2563eb" });
     }
     sendResponse({ ok: true });
     return false;

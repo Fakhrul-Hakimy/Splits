@@ -2,9 +2,11 @@
 // Author: fakhrulhakimy | License: MIT
 
 (() => {
-  if (window.top !== window) return; // Only mount on top frame
+  if (window.top !== window) return;
 
-  let streams = [];
+  let networkStreams = [];
+  let pageStreams = [];
+  let hasVideoElement = false;
   let menuOpen = false;
   let dismissedForUrl = null;
   let hostEl = null;
@@ -15,6 +17,39 @@
     const units = ["B", "KB", "MB", "GB"];
     const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
     return `${(bytes / Math.pow(1024, i)).toFixed(1)} ${units[i]}`;
+  }
+
+  function getMergedStreams() {
+    const map = new Map();
+    for (const s of [...pageStreams, ...networkStreams]) {
+      if (!s || !s.url) continue;
+      if (!map.has(s.key)) map.set(s.key, s);
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === "video" ? -1 : 1;
+      if ((b.quality || 0) !== (a.quality || 0)) return (b.quality || 0) - (a.quality || 0);
+      return (b.size || 0) - (a.size || 0);
+    });
+  }
+
+  function findVideoAnchorRect() {
+    const ytPlayer = document.getElementById("movie_player") || document.querySelector("video");
+    if (!ytPlayer) return null;
+    const rect = ytPlayer.getBoundingClientRect();
+    if (rect.width < 200 || rect.height < 120) return null;
+    return rect;
+  }
+
+  function positionHost() {
+    if (!hostEl) return;
+    const rect = findVideoAnchorRect();
+    if (rect && rect.top >= 0 && rect.top < window.innerHeight - 60) {
+      hostEl.style.top = `${Math.max(8, rect.top + 10)}px`;
+      hostEl.style.right = `${Math.max(12, window.innerWidth - rect.right + 12)}px`;
+    } else {
+      hostEl.style.top = "68px";
+      hostEl.style.right = "18px";
+    }
   }
 
   function ensureHost() {
@@ -36,75 +71,98 @@
   }
 
   function render() {
-    if (!streams.length || dismissedForUrl === location.href) {
+    const streams = getMergedStreams();
+    const isVideoPage =
+      hasVideoElement ||
+      location.pathname.startsWith("/watch") ||
+      location.pathname.startsWith("/shorts") ||
+      document.querySelector("video") !== null;
+
+    if ((!streams.length && !isVideoPage) || dismissedForUrl === location.href) {
       removeHost();
       return;
     }
 
     ensureHost();
+    positionHost();
 
-    const itemsHtml = streams
-      .slice(0, 10)
-      .map(
-        (s, idx) => `
-          <button class="sp-item" data-idx="${idx}">
-            <span class="sp-item-label">${s.label}</span>
-            <span class="sp-item-meta">${s.size ? formatBytes(s.size) : s.isHls ? "HLS" : s.ext.toUpperCase()}</span>
-          </button>
-        `
-      )
-      .join("");
+    const itemsHtml =
+      streams.length > 0
+        ? streams
+            .slice(0, 14)
+            .map(
+              (s, idx) => `
+                <button class="sp-item" data-idx="${idx}">
+                  <span class="sp-item-label">${s.label}</span>
+                  <span class="sp-item-meta">${s.size ? formatBytes(s.size) : s.isHls ? "HLS" : (s.ext || "MP4").toUpperCase()}</span>
+                </button>
+              `
+            )
+            .join("")
+        : `<div class="sp-empty">Press Play on the video or click <strong>Rescan</strong> to capture streams.</div>`;
+
+    const badgeText = streams.length > 0 ? ` (${streams.length})` : "";
 
     shadow.innerHTML = `
       <style>
         .sp-wrap { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+        .sp-bar { display: flex; align-items: center; gap: 5px; }
         .sp-pill {
-          display: inline-flex; align-items: center; gap: 8px;
-          background: linear-gradient(135deg, #1d4ed8, #0891b2);
-          color: #fff; border: 1px solid rgba(255,255,255,0.22);
-          border-radius: 999px; padding: 7px 12px; font-size: 12.5px; font-weight: 600;
-          cursor: pointer; box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+          display: inline-flex; align-items: center; gap: 7px;
+          background: linear-gradient(135deg, #2563eb, #06b6d4);
+          color: #fff; border: 1px solid rgba(255,255,255,0.28);
+          border-radius: 8px; padding: 6px 11px; font-size: 12px; font-weight: 700;
+          cursor: pointer; box-shadow: 0 6px 20px rgba(0,0,0,0.45);
           transition: transform 0.12s, filter 0.12s;
         }
-        .sp-pill:hover { filter: brightness(1.08); transform: translateY(-1px); }
+        .sp-pill:hover { filter: brightness(1.1); transform: translateY(-1px); }
         .sp-close {
-          background: rgba(0,0,0,0.25); border: none; color: #fff;
-          width: 18px; height: 18px; border-radius: 50%; cursor: pointer;
-          font-size: 12px; line-height: 18px; text-align: center; padding: 0;
+          background: rgba(15,17,23,0.75); border: 1px solid rgba(255,255,255,0.2); color: #fff;
+          width: 22px; height: 22px; border-radius: 6px; cursor: pointer;
+          font-size: 13px; line-height: 20px; text-align: center; padding: 0;
         }
-        .sp-close:hover { background: rgba(0,0,0,0.45); }
+        .sp-close:hover { background: rgba(239,68,68,0.85); }
         .sp-menu {
-          width: 280px; max-height: 320px; overflow-y: auto;
+          width: 300px; max-height: 340px; overflow-y: auto;
           background: #111520; border: 1px solid #2a3248; border-radius: 10px;
-          padding: 8px; box-shadow: 0 14px 36px rgba(0,0,0,0.55); color: #e6ebf5;
+          padding: 8px; box-shadow: 0 14px 36px rgba(0,0,0,0.6); color: #e6ebf5;
         }
-        .sp-menu-title {
+        .sp-menu-head {
+          display: flex; justify-content: space-between; align-items: center;
           font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px;
           color: #8b95ad; padding: 2px 6px 6px; border-bottom: 1px solid #22293b;
           margin-bottom: 6px;
+        }
+        .sp-rescan {
+          background: #1e2942; color: #93c5fd; border: 1px solid #2d3e63;
+          border-radius: 4px; padding: 2px 7px; font-size: 10.5px; cursor: pointer;
         }
         .sp-item {
           width: 100%; display: flex; justify-content: space-between; align-items: center;
           background: transparent; border: none; color: #e6ebf5;
           padding: 7px 8px; border-radius: 6px; cursor: pointer; text-align: left;
-          font-size: 12.5px; font-family: inherit;
+          font-size: 12px; font-family: inherit;
         }
         .sp-item:hover { background: #1e2942; }
         .sp-item-label { font-weight: 500; }
-        .sp-item-meta { font-size: 11px; color: #60a5fa; font-weight: 600; }
+        .sp-item-meta { font-size: 11px; color: #60a5fa; font-weight: 600; margin-left: 8px; }
+        .sp-empty { font-size: 12px; color: #8b95ad; padding: 8px 6px; line-height: 1.4; }
         .sp-toast { font-size: 11.5px; color: #4ade80; padding: 4px 6px; }
       </style>
       <div class="sp-wrap">
-        <div style="display:flex;align-items:center;gap:6px;">
+        <div class="sp-bar">
           <button class="sp-pill" id="sp-toggle">
-            <span>⬇ Download video with Splits (${streams.length})</span>
+            <span>⬇ Download this video with Splits${badgeText}</span>
           </button>
           <button class="sp-close" id="sp-dismiss" title="Hide on this page">×</button>
         </div>
         ${
           menuOpen
             ? `<div class="sp-menu">
-                 <div class="sp-menu-title">Select Quality / Stream</div>
+                 <div class="sp-menu-head">
+                   <span>Splits Video Capture</span>
+                   <button class="sp-rescan" id="sp-rescan">Rescan</button>
+                 </div>
                  ${itemsHtml}
                  <div class="sp-toast" id="sp-toast"></div>
                </div>`
@@ -115,7 +173,20 @@
 
     shadow.getElementById("sp-toggle")?.addEventListener("click", () => {
       menuOpen = !menuOpen;
+      if (menuOpen) {
+        window.postMessage({ source: "splits-content-request" }, "*");
+      }
       render();
+    });
+
+    shadow.getElementById("sp-rescan")?.addEventListener("click", () => {
+      window.postMessage({ source: "splits-content-request" }, "*");
+      chrome.runtime.sendMessage({ type: "getTabMedia" }, (resp) => {
+        if (resp?.streams) {
+          networkStreams = resp.streams;
+          render();
+        }
+      });
     });
 
     shadow.getElementById("sp-dismiss")?.addEventListener("click", () => {
@@ -137,7 +208,7 @@
             url: s.url,
             ext: s.ext,
             label: s.label,
-            title: document.title,
+            title: s.title || document.title,
             pageUrl: location.href
           },
           (resp) => {
@@ -152,27 +223,48 @@
     });
   }
 
+  // Listen for streams detected by background.js webRequest sniffer
   chrome.runtime.onMessage.addListener((msg) => {
     if (msg.type === "mediaUpdated") {
-      streams = msg.streams || [];
+      networkStreams = msg.streams || [];
       render();
     }
   });
 
-  // Reset on YouTube / SPA navigation
-  window.addEventListener("yt-navigate-finish", () => {
-    dismissedForUrl = null;
-    menuOpen = false;
-    streams = [];
-    chrome.runtime.sendMessage({ type: "clearTabMedia" });
+  // Listen for streams extracted from YouTube's movie_player / ytInitialPlayerResponse
+  window.addEventListener("message", (ev) => {
+    if (ev.data?.source !== "splits-yt-bridge") return;
+    hasVideoElement = Boolean(ev.data.hasVideoElement);
+    pageStreams = ev.data.streams || [];
+    if (pageStreams.length > 0) {
+      chrome.runtime.sendMessage({ type: "registerPageMedia", streams: pageStreams }).catch(() => {});
+    }
     render();
   });
 
-  // Initial fetch in case streams were detected before content_script loaded
+  // Re-position on resize/scroll
+  window.addEventListener("resize", positionHost, { passive: true });
+  window.addEventListener("scroll", positionHost, { passive: true });
+
+  // Reset on YouTube SPA video switch
+  window.addEventListener("yt-navigate-finish", () => {
+    dismissedForUrl = null;
+    menuOpen = false;
+    networkStreams = [];
+    pageStreams = [];
+    chrome.runtime.sendMessage({ type: "clearTabMedia" }).catch(() => {});
+    setTimeout(() => {
+      window.postMessage({ source: "splits-content-request" }, "*");
+      render();
+    }, 600);
+  });
+
+  // Initial sync
   chrome.runtime.sendMessage({ type: "getTabMedia" }, (resp) => {
     if (resp?.streams?.length) {
-      streams = resp.streams;
-      render();
+      networkStreams = resp.streams;
     }
+    window.postMessage({ source: "splits-content-request" }, "*");
+    render();
   });
 })();
