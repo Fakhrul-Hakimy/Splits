@@ -12,6 +12,8 @@ use tokio_util::sync::CancellationToken;
 
 const YTDLP_RELEASE_URL: &str =
     "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+const FFMPEG_RELEASE_URL: &str =
+    "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip";
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -49,6 +51,68 @@ pub fn is_video_platform_url(url: &str) -> bool {
 
 pub fn ytdlp_bin_path() -> PathBuf {
     AppConfig::data_dir().join("bin").join("yt-dlp.exe")
+}
+
+pub fn ffmpeg_bin_path() -> PathBuf {
+    AppConfig::data_dir().join("bin").join("ffmpeg.exe")
+}
+
+/// Ensures `ffmpeg.exe` is available so yt-dlp merges 1080p/4K video + audio into ONE playable `.mp4`.
+pub async fn ensure_ffmpeg() -> Result<Option<PathBuf>> {
+    let managed = ffmpeg_bin_path();
+    if managed.exists() && managed.metadata().map(|m| m.len() > 5_000_000).unwrap_or(false) {
+        return Ok(managed.parent().map(PathBuf::from));
+    }
+
+    // Check if ffmpeg is already on PATH
+    if let Ok(status) = std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+    {
+        if status.success() {
+            return Ok(None); // yt-dlp will find it on PATH automatically
+        }
+    }
+
+    // Auto-download official yt-dlp FFmpeg Windows build and extract ffmpeg.exe + ffprobe.exe
+    let bin_dir = managed
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| AppConfig::data_dir().join("bin"));
+    std::fs::create_dir_all(&bin_dir)?;
+
+    let zip_path = download_update_installer(FFMPEG_RELEASE_URL, "ffmpeg-win64.zip", |_| {}).await?;
+    let extract_dir = std::env::temp_dir().join("Splits-Update").join("ffmpeg-extract");
+    let _ = std::fs::remove_dir_all(&extract_dir);
+    std::fs::create_dir_all(&extract_dir)?;
+
+    #[cfg(windows)]
+    {
+        let zip_str = zip_path.to_string_lossy().replace('\'', "''");
+        let ext_str = extract_dir.to_string_lossy().replace('\'', "''");
+        let bin_str = bin_dir.to_string_lossy().replace('\'', "''");
+        let ps = format!(
+            "$ProgressPreference='SilentlyContinue'; \
+             Expand-Archive -Path '{zip_str}' -DestinationPath '{ext_str}' -Force; \
+             Get-ChildItem -Path '{ext_str}' -Recurse -Include 'ffmpeg.exe','ffprobe.exe' | Copy-Item -Destination '{bin_str}' -Force"
+        );
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    let _ = std::fs::remove_file(&zip_path);
+    let _ = std::fs::remove_dir_all(&extract_dir);
+
+    if managed.exists() {
+        Ok(Some(bin_dir))
+    } else {
+        Ok(None)
+    }
 }
 
 /// Ensures `yt-dlp.exe` is available (checks PATH first, then `%LOCALAPPDATA%\Splits\bin\yt-dlp.exe`,
@@ -124,6 +188,7 @@ where
     F: FnMut(u64, Option<String>),
 {
     let bin = ensure_ytdlp().await?;
+    let ffmpeg_dir = ensure_ffmpeg().await.unwrap_or(None);
     std::fs::create_dir_all(save_dir)?;
 
     let (fmt, merge_ext) = format_selector_for_quality(quality);
@@ -149,6 +214,9 @@ where
         "after_move:SPLITS_FILE|%(filepath)s",
     ]);
 
+    if let Some(ref ff_dir) = ffmpeg_dir {
+        cmd.args(["--ffmpeg-location", &ff_dir.to_string_lossy()]);
+    }
     if let Some(ext) = merge_ext {
         cmd.args(["--merge-output-format", ext]);
     }

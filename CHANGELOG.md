@@ -2,6 +2,10 @@
 
 All notable changes to **Splits** will be documented in this file.
 
+## [0.4.1] - 2026-11-29
+### Fixed
+- **Automatic Video + Audio Merging (`ffmpeg`)**: Splits now automatically downloads and manages `ffmpeg.exe` + `ffprobe.exe` in `%LOCALAPPDATA%\Splits\bin\` and passes `--ffmpeg-location` to `yt-dlp`, automatically merging 1080p/1440p/4K video and audio streams into **one single playable `.mp4` file with full sound** (and reporting exact final file size).
+
 ## [0.4.0] - 2026-11-29
 ### Added
 - **YouTube & 1,000+ Video Sites Engine (Up to 4K, Zero HTTP 403)**: Integrated an auto-managed `yt-dlp` engine directly into `splits-core` (`%LOCALAPPDATA%\Splits\bin\yt-dlp.exe`, downloaded automatically on first use) supporting 16 concurrent fragments, live progress/speed/ETA reporting, and clean cancellation.
