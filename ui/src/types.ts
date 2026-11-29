@@ -77,6 +77,9 @@ export interface ReleaseEntry {
   installerUrl: string | null;
   installerName: string | null;
   installerSize: number | null;
+  extensionUrl: string | null;
+  extensionName: string | null;
+  extensionSize: number | null;
 }
 
 export interface UpdateCheckResult {
@@ -102,6 +105,7 @@ export interface AppInfo {
   license: string;
   ipcPort: number;
   extensionDir: string;
+  extensionVersion: string | null;
 }
 
 export interface ChecksumResult {

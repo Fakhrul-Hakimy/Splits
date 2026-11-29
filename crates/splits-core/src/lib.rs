@@ -1,5 +1,6 @@
 pub mod config;
 pub mod db;
+pub mod hls;
 pub mod integrity;
 pub mod ipc;
 pub mod model;
@@ -19,8 +20,8 @@ pub use model::{
 };
 pub use scheduler::DownloadEngine;
 pub use updater::{
-    check_for_updates, download_update_installer, launch_installer, ReleaseEntry,
-    UpdateCheckResult, UpdateProgress,
+    check_for_updates, download_update_installer, installed_extension_version, launch_installer,
+    update_browser_extension, ReleaseEntry, UpdateCheckResult, UpdateProgress,
 };
 
 #[cfg(test)]

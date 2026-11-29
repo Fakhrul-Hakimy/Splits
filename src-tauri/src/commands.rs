@@ -2,8 +2,8 @@ use crate::AppState;
 use serde::Serialize;
 use splits_core::{
     check_for_updates as core_check_updates, compute_checksums, download_update_installer,
-    launch_installer, AppConfig, CaptureRequest, ChecksumResult, DownloadTask, UpdateCheckResult,
-    UpdateProgress,
+    installed_extension_version, launch_installer, update_browser_extension, AppConfig,
+    CaptureRequest, ChecksumResult, DownloadTask, UpdateCheckResult, UpdateProgress,
 };
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -17,6 +17,7 @@ pub struct AppInfo {
     pub license: &'static str,
     pub ipc_port: u16,
     pub extension_dir: String,
+    pub extension_version: Option<String>,
 }
 
 #[tauri::command]
@@ -131,31 +132,58 @@ pub fn open_downloaded_file(path: String) -> Result<(), String> {
     Ok(())
 }
 
-fn resolve_extension_dir(app: &AppHandle) -> PathBuf {
-    if let Ok(res_dir) = app.path().resource_dir() {
-        let bundled = res_dir.join("extension");
-        if bundled.exists() {
-            return bundled;
+fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let dest_path = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &dest_path)?;
+        } else {
+            std::fs::copy(entry.path(), dest_path)?;
         }
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        let dev = cwd.join("extension");
-        if dev.exists() {
-            return dev;
-        }
-        if let Some(parent) = cwd.parent() {
-            let parent_ext = parent.join("extension");
-            if parent_ext.exists() {
-                return parent_ext;
-            }
+    Ok(())
+}
+
+pub fn resolve_extension_dir(app: &AppHandle) -> PathBuf {
+    // Persistent, user-writable extension directory so in-app extension updates work without admin rights
+    let managed = AppConfig::data_dir().join("extension");
+    let bundled = app
+        .path()
+        .resource_dir()
+        .ok()
+        .map(|d| d.join("extension"))
+        .filter(|d| d.exists())
+        .or_else(|| {
+            std::env::current_dir().ok().and_then(|cwd| {
+                let d1 = cwd.join("extension");
+                if d1.exists() {
+                    return Some(d1);
+                }
+                cwd.parent().map(|p| p.join("extension")).filter(|d| d.exists())
+            })
+        });
+
+    if let Some(src) = bundled {
+        let needs_seed = !managed.join("manifest.json").exists();
+        if needs_seed {
+            let _ = copy_dir_recursive(&src, &managed);
         }
     }
-    PathBuf::from("extension")
+
+    if managed.exists() {
+        managed
+    } else {
+        PathBuf::from("extension")
+    }
 }
 
 #[tauri::command]
 pub fn get_app_info(app: AppHandle, state: State<'_, AppState>) -> AppInfo {
     let ext_dir = resolve_extension_dir(&app);
+    let extension_version = installed_extension_version(&ext_dir);
     AppInfo {
         name: "Splits",
         version: env!("CARGO_PKG_VERSION"),
@@ -163,6 +191,7 @@ pub fn get_app_info(app: AppHandle, state: State<'_, AppState>) -> AppInfo {
         license: "MIT",
         ipc_port: state.ipc_port,
         extension_dir: ext_dir.to_string_lossy().to_string(),
+        extension_version,
     }
 }
 
@@ -219,4 +248,12 @@ pub async fn install_update(
     launch_installer(&installer_path, silent).map_err(|e| e.to_string())?;
     app.exit(0);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn update_extension(app: AppHandle, extension_url: String) -> Result<String, String> {
+    let ext_dir = resolve_extension_dir(&app);
+    update_browser_extension(&extension_url, &ext_dir)
+        .await
+        .map_err(|e| e.to_string())
 }

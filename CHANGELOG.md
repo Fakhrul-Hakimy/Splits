@@ -2,6 +2,16 @@
 
 All notable changes to **Splits** will be documented in this file.
 
+## [0.3.0] - 2026-11-29
+### Performance
+- **Dedicated OS Disk-Writer Thread Channel**: Decoupled NTFS positional disk writes from Tokio network workers using 1 MB per-worker async buffers — network sockets never stall waiting on disk I/O.
+- **Aggressive Tail Work-Stealing (`128 KB`)**: Keeps all 16–32 streams saturated all the way to 100%.
+
+### Added
+- **IDM-Style YouTube & Video Capture**: Browser extension now sniffs YouTube (`googlevideo.com/videoplayback`), HLS (`.m3u8`), and direct MP4/WebM/Audio streams per tab and displays a floating **"⬇ Download video with Splits"** quality picker overlay + popup video list.
+- **Pure-Rust Concurrent HLS (`.m3u8`) Downloader**: Automatically parses master/media playlists and downloads HLS segments in parallel across up to 16 Rust workers.
+- **In-App Browser Extension Updater**: Splits manages the extension in `%LOCALAPPDATA%\Splits\extension` and lets you update the extension directly from GitHub Releases inside the **Updates** modal.
+
 ## [0.2.0] - 2026-11-29
 ### Added
 - **Updates & Version History Section**: Built-in **Updates** modal in the toolbar that checks GitHub Releases, displays both new update notes and all previous version logs, and lets you decide whether to **Update Now** or **Not Now**.

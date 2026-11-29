@@ -35,6 +35,8 @@ const state = {
   updateError: null as string | null,
   updateProgress: null as UpdateProgress | null,
   updateInstalling: false,
+  extensionUpdating: false,
+  extensionUpdateMsg: null as string | null,
 };
 
 function formatBytes(bytes: number | null | undefined): string {
@@ -480,24 +482,35 @@ function renderModal(): string {
 
           <div class="update-status-card">
             <div>
-              <div>Installed Version: <strong>v${escapeHtml(curVer)}</strong></div>
+              <div>Installed App: <strong>v${escapeHtml(curVer)}</strong> &nbsp;•&nbsp; Extension: <strong>v${escapeHtml(state.appInfo?.extensionVersion ?? "—")}</strong></div>
               <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">
                 ${
                   state.updateChecking
                     ? "Checking GitHub Releases..."
                     : state.updateError
                       ? `Check failed: ${escapeHtml(state.updateError)}`
-                      : info
-                        ? info.updateAvailable
-                          ? `New version v${escapeHtml(info.latestVersion)} is available!`
-                          : `You are up to date (v${escapeHtml(info.latestVersion)}).`
-                        : "Not checked yet."
+                      : state.extensionUpdateMsg
+                        ? escapeHtml(state.extensionUpdateMsg)
+                        : info
+                          ? info.updateAvailable
+                            ? `New version v${escapeHtml(info.latestVersion)} is available!`
+                            : `You are up to date (v${escapeHtml(info.latestVersion)}).`
+                          : "Not checked yet."
                 }
               </div>
             </div>
-            <button class="btn" id="btn-check-updates" ${state.updateChecking || state.updateInstalling ? "disabled" : ""}>
-              ${state.updateChecking ? "Checking..." : "Check for Updates"}
-            </button>
+            <div class="toolbar-group">
+              ${
+                latest?.extensionUrl
+                  ? `<button class="btn" id="btn-update-extension" ${state.extensionUpdating ? "disabled" : ""}>
+                       ${state.extensionUpdating ? "Updating Ext..." : "Update Extension"}
+                     </button>`
+                  : ""
+              }
+              <button class="btn" id="btn-check-updates" ${state.updateChecking || state.updateInstalling ? "disabled" : ""}>
+                ${state.updateChecking ? "Checking..." : "Check for Updates"}
+              </button>
+            </div>
           </div>
 
           ${
@@ -602,6 +615,23 @@ function bindEvents() {
   });
   document.getElementById("btn-check-updates")?.addEventListener("click", async () => {
     await runUpdateCheck();
+  });
+  document.getElementById("btn-update-extension")?.addEventListener("click", async () => {
+    const extUrl = state.updateInfo?.latestRelease?.extensionUrl;
+    if (!extUrl) return;
+    state.extensionUpdating = true;
+    state.extensionUpdateMsg = "Downloading & extracting latest extension...";
+    render();
+    try {
+      const newVer = await invoke<string>("update_extension", { extensionUrl: extUrl });
+      state.appInfo = await invoke<AppInfo>("get_app_info");
+      state.extensionUpdateMsg = `Extension updated to v${newVer}! Click Reload in brave://extensions or edge://extensions.`;
+    } catch (err) {
+      state.extensionUpdateMsg = `Extension update failed: ${err}`;
+    } finally {
+      state.extensionUpdating = false;
+      render();
+    }
   });
   document.getElementById("btn-skip-update")?.addEventListener("click", () => {
     state.modal = null;

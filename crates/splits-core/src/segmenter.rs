@@ -10,9 +10,32 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 const MIN_SEGMENT_SIZE: u64 = 128 * 1024; // 128 KB
-const STEAL_THRESHOLD: u64 = 256 * 1024; // 256 KB
-const WRITE_BUFFER_SIZE: usize = 512 * 1024; // 512 KB per-worker write buffer
+const STEAL_THRESHOLD: u64 = 128 * 1024; // 128 KB aggressive tail work-stealing
+const WRITE_BUFFER_SIZE: usize = 1024 * 1024; // 1 MB per-worker async write buffer
 const MAX_RETRIES: u32 = 5;
+
+struct DiskWriteCmd {
+    offset: u64,
+    data: Vec<u8>,
+}
+
+/// Spawns a dedicated OS thread for positional disk writes so Tokio async network
+/// workers never stall waiting on Windows NTFS `WriteFile` syscalls.
+fn spawn_disk_writer(
+    file: PositionalFile,
+) -> (
+    tokio::sync::mpsc::Sender<DiskWriteCmd>,
+    tokio::task::JoinHandle<Result<()>>,
+) {
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<DiskWriteCmd>(32);
+    let handle = tokio::task::spawn_blocking(move || {
+        while let Some(cmd) = rx.blocking_recv() {
+            file.write_all_at(cmd.offset, &cmd.data)?;
+        }
+        Ok(())
+    });
+    (tx, handle)
+}
 
 pub struct SegmentRunConfig {
     pub url: String,
@@ -124,10 +147,11 @@ pub async fn run_download(
     let worker_count = cfg.max_segments.clamp(1, 32);
     let mut handles = Vec::with_capacity(worker_count as usize);
     let if_range_val = cfg.etag.clone().or_else(|| cfg.last_modified.clone());
+    let (disk_tx, disk_handle) = spawn_disk_writer(file);
 
     for _ in 0..worker_count {
         let client = client.clone();
-        let file = file.clone();
+        let disk_tx = disk_tx.clone();
         let url = cfg.url.clone();
         let headers = cfg.headers.clone();
         let if_range = if_range_val.clone();
@@ -138,7 +162,7 @@ pub async fn run_download(
         handles.push(tokio::spawn(async move {
             worker_loop(
                 client,
-                file,
+                disk_tx,
                 url,
                 headers,
                 if_range,
@@ -149,6 +173,8 @@ pub async fn run_download(
             .await
         }));
     }
+    // Drop our sender so disk_handle exits cleanly once all workers finish
+    drop(disk_tx);
 
     let mut first_error: Option<EngineError> = None;
     for handle in handles {
@@ -168,6 +194,14 @@ pub async fn run_download(
                 }
             }
         }
+    }
+
+    // Wait for all buffered disk writes to finish flushing
+    match disk_handle.await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) if first_error.is_none() => first_error = Some(e),
+        Err(e) if first_error.is_none() => first_error = Some(EngineError::Other(e.to_string())),
+        _ => {}
     }
 
     if let Some(err) = first_error {
@@ -231,7 +265,7 @@ fn acquire_or_steal_segment(progress: &LiveProgress) -> Option<usize> {
 
 async fn worker_loop(
     client: Client,
-    file: PositionalFile,
+    disk_tx: tokio::sync::mpsc::Sender<DiskWriteCmd>,
     url: String,
     base_headers: HeaderMap,
     if_range: Option<String>,
@@ -247,7 +281,7 @@ async fn worker_loop(
         progress.active_connections.fetch_add(1, Ordering::Relaxed);
         let res = download_segment_with_retry(
             &client,
-            &file,
+            &disk_tx,
             &url,
             &base_headers,
             if_range.as_deref(),
@@ -277,7 +311,7 @@ async fn worker_loop(
 #[allow(clippy::too_many_arguments)]
 async fn download_segment_with_retry(
     client: &Client,
-    file: &PositionalFile,
+    disk_tx: &tokio::sync::mpsc::Sender<DiskWriteCmd>,
     url: &str,
     base_headers: &HeaderMap,
     if_range: Option<&str>,
@@ -361,8 +395,8 @@ async fn download_segment_with_retry(
             }
         }
 
-        // Stream chunks into a 512 KB per-worker write buffer before flushing to disk.
-        // This cuts Windows WriteFile syscalls & mutex locks by ~64x-128x.
+        // Stream chunks into a 1 MB per-worker write buffer and hand off to the
+        // dedicated disk-writer thread channel so Tokio network workers never block on disk I/O.
         let mut stream = resp.bytes_stream();
         let mut stream_failed = false;
         let mut write_buf: Vec<u8> = Vec::with_capacity(WRITE_BUFFER_SIZE);
@@ -371,28 +405,36 @@ async fn download_segment_with_retry(
         let mut cached_end_byte: u64 = end_byte;
         let mut chunks_since_sync: u32 = 0;
 
-        let flush_buffer = |buf: &mut Vec<u8>,
-                            start_off: &mut u64,
-                            file: &PositionalFile,
-                            progress: &LiveProgress,
-                            seg_idx: usize|
-         -> Result<()> {
+        async fn flush_buffer(
+            buf: &mut Vec<u8>,
+            start_off: &mut u64,
+            disk_tx: &tokio::sync::mpsc::Sender<DiskWriteCmd>,
+            progress: &LiveProgress,
+            seg_idx: usize,
+        ) -> Result<()> {
             if buf.is_empty() {
                 return Ok(());
             }
             let len = buf.len() as u64;
-            file.write_all_at(*start_off, buf)?;
-            buf.clear();
+            let payload = std::mem::replace(buf, Vec::with_capacity(WRITE_BUFFER_SIZE));
+            let offset = *start_off;
             *start_off += len;
+            disk_tx
+                .send(DiskWriteCmd {
+                    offset,
+                    data: payload,
+                })
+                .await
+                .map_err(|_| EngineError::Other("Disk writer channel closed".to_string()))?;
             let mut segs = progress.segments.lock().unwrap();
             segs[seg_idx].downloaded_bytes += len;
             Ok(())
-        };
+        }
 
         loop {
             let next_chunk = tokio::select! {
                 _ = cancel.cancelled() => {
-                    let _ = flush_buffer(&mut write_buf, &mut buf_start_offset, file, progress, seg_idx);
+                    let _ = flush_buffer(&mut write_buf, &mut buf_start_offset, disk_tx, progress, seg_idx).await;
                     return Err(EngineError::Cancelled);
                 }
                 item = stream.next() => item,
@@ -423,7 +465,7 @@ async fn download_segment_with_retry(
             }
 
             if cursor_offset > cached_end_byte {
-                flush_buffer(&mut write_buf, &mut buf_start_offset, file, progress, seg_idx)?;
+                flush_buffer(&mut write_buf, &mut buf_start_offset, disk_tx, progress, seg_idx).await?;
                 return Ok(());
             }
 
@@ -437,7 +479,7 @@ async fn download_segment_with_retry(
                 .fetch_add(to_write as u64, Ordering::Relaxed);
 
             if write_buf.len() >= WRITE_BUFFER_SIZE {
-                flush_buffer(&mut write_buf, &mut buf_start_offset, file, progress, seg_idx)?;
+                flush_buffer(&mut write_buf, &mut buf_start_offset, disk_tx, progress, seg_idx).await?;
             }
 
             if rate_limiter.get_limit() > 0 {
@@ -445,12 +487,12 @@ async fn download_segment_with_retry(
             }
 
             if cursor_offset > cached_end_byte {
-                flush_buffer(&mut write_buf, &mut buf_start_offset, file, progress, seg_idx)?;
+                flush_buffer(&mut write_buf, &mut buf_start_offset, disk_tx, progress, seg_idx).await?;
                 return Ok(());
             }
         }
 
-        flush_buffer(&mut write_buf, &mut buf_start_offset, file, progress, seg_idx)?;
+        flush_buffer(&mut write_buf, &mut buf_start_offset, disk_tx, progress, seg_idx).await?;
 
         let remaining = {
             let segs = progress.segments.lock().unwrap();

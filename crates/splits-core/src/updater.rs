@@ -24,6 +24,9 @@ pub struct ReleaseEntry {
     pub installer_url: Option<String>,
     pub installer_name: Option<String>,
     pub installer_size: Option<u64>,
+    pub extension_url: Option<String>,
+    pub extension_name: Option<String>,
+    pub extension_size: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,6 +128,10 @@ pub async fn check_for_updates(current_version: &str) -> Result<UpdateCheckResul
                 .assets
                 .iter()
                 .find(|a| a.name.ends_with("-setup.exe") || a.name.ends_with(".exe"));
+            let extension = r
+                .assets
+                .iter()
+                .find(|a| a.name.contains("Extension") && a.name.ends_with(".zip"));
             ReleaseEntry {
                 version,
                 tag_name: r.tag_name.clone(),
@@ -139,6 +146,9 @@ pub async fn check_for_updates(current_version: &str) -> Result<UpdateCheckResul
                 installer_url: installer.map(|a| a.browser_download_url.clone()),
                 installer_name: installer.map(|a| a.name.clone()),
                 installer_size: installer.map(|a| a.size),
+                extension_url: extension.map(|a| a.browser_download_url.clone()),
+                extension_name: extension.map(|a| a.name.clone()),
+                extension_size: extension.map(|a| a.size),
             }
         })
         .collect();
@@ -238,6 +248,39 @@ pub fn launch_installer(installer_path: &Path, silent: bool) -> Result<()> {
     }
     cmd.spawn()?;
     Ok(())
+}
+
+pub fn installed_extension_version(ext_dir: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(ext_dir.join("manifest.json")).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    val.get("version")?.as_str().map(String::from)
+}
+
+/// Downloads the latest Splits Browser Extension `.zip` from GitHub Releases and
+/// extracts it in-place into `dest_dir` (`%LOCALAPPDATA%\Splits\extension`).
+pub async fn update_browser_extension(zip_url: &str, dest_dir: &Path) -> Result<String> {
+    let zip_path = download_update_installer(zip_url, "Splits-Browser-Extension.zip", |_| {}).await?;
+    std::fs::create_dir_all(dest_dir)?;
+
+    #[cfg(windows)]
+    {
+        let zip_str = zip_path.to_string_lossy().replace('\'', "''");
+        let dst_str = dest_dir.to_string_lossy().replace('\'', "''");
+        let ps_cmd = format!(
+            "$ProgressPreference = 'SilentlyContinue'; Expand-Archive -Path '{zip_str}' -DestinationPath '{dst_str}' -Force"
+        );
+        let status = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
+            .status()?;
+        if !status.success() {
+            return Err(EngineError::Other(
+                "Failed to extract updated browser extension archive".to_string(),
+            ));
+        }
+    }
+
+    let _ = std::fs::remove_file(&zip_path);
+    Ok(installed_extension_version(dest_dir).unwrap_or_else(|| "updated".to_string()))
 }
 
 #[cfg(test)]

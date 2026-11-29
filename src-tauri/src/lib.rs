@@ -178,6 +178,7 @@ pub fn run() {
             commands::open_extension_folder,
             commands::check_for_updates,
             commands::install_update,
+            commands::update_extension,
         ])
         .run(tauri::generate_context!())
         .expect("Error while running Splits");

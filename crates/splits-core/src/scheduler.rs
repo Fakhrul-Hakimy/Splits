@@ -423,25 +423,59 @@ impl DownloadEngine {
 
         // 4. Run download while emitting ~5 Hz telemetry updates and periodic SQLite flushes
         let run_url = task.final_url.clone().unwrap_or_else(|| task.url.clone());
-        let run_cfg = SegmentRunConfig {
-            url: run_url,
-            headers,
-            total_bytes: task.total_bytes,
-            supports_range: task.supports_range,
-            max_segments: task.max_segments,
-            etag: task.etag.clone(),
-            last_modified: task.last_modified.clone(),
-            initial_segments: task.segments.clone(),
-        };
+        let is_hls = crate::hls::is_hls_url_or_mime(&run_url, task.mime_type.as_deref());
+        let dl_file = file.clone();
+        let dl_client = self.client.clone();
+        let dl_progress = Arc::clone(&progress);
+        let dl_limiter = Arc::clone(&self.rate_limiter);
+        let dl_cancel = cancel.clone();
+        let dl_max_segments = task.max_segments;
+        let dl_total_bytes = task.total_bytes;
+        let dl_supports_range = task.supports_range;
+        let dl_etag = task.etag.clone();
+        let dl_last_modified = task.last_modified.clone();
+        let dl_segments = task.segments.clone();
 
-        let download_fut = run_download(
-            self.client.clone(),
-            file.clone(),
-            run_cfg,
-            Arc::clone(&progress),
-            Arc::clone(&self.rate_limiter),
-            cancel.clone(),
-        );
+        let download_fut = async move {
+            if is_hls {
+                match crate::hls::download_hls_playlist(
+                    dl_client,
+                    &run_url,
+                    headers,
+                    dl_file,
+                    dl_max_segments,
+                    dl_progress,
+                    dl_limiter,
+                    dl_cancel,
+                )
+                .await
+                {
+                    Ok(_) => Ok(RunOutcome::Completed),
+                    Err(EngineError::Cancelled) => Ok(RunOutcome::Paused),
+                    Err(e) => Err(e),
+                }
+            } else {
+                let run_cfg = SegmentRunConfig {
+                    url: run_url,
+                    headers,
+                    total_bytes: dl_total_bytes,
+                    supports_range: dl_supports_range,
+                    max_segments: dl_max_segments,
+                    etag: dl_etag,
+                    last_modified: dl_last_modified,
+                    initial_segments: dl_segments,
+                };
+                run_download(
+                    dl_client,
+                    dl_file,
+                    run_cfg,
+                    dl_progress,
+                    dl_limiter,
+                    dl_cancel,
+                )
+                .await
+            }
+        };
         tokio::pin!(download_fut);
 
         let mut interval = tokio::time::interval(Duration::from_millis(200));
