@@ -121,6 +121,12 @@ export interface QuickFolders {
   documents: string;
 }
 
+export interface DetectedBrowser {
+  id: string;
+  name: string;
+  extensionsUrl: string;
+}
+
 export interface CaptureRequest {
   url: string;
   filename?: string | null;

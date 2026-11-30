@@ -2,6 +2,11 @@
 
 All notable changes to **Splits** will be documented in this file.
 
+## [0.6.2] - 2026-11-30
+### Added
+- **Automatic Extension Sync on Install & Update**: Both the Windows NSIS installer (`hooks.nsh`) and Splits startup now automatically sync the newest browser extension into `%LOCALAPPDATA%\Splits\extension` whenever a newer version is installed.
+- **1-Click Browser Extension Helper**: Splits auto-detects installed **Brave**, **Microsoft Edge**, and **Google Chrome** and provides 1-click buttons in the **Browser Extension** modal that copy the extension path to your clipboard and open the browser's extensions page directly.
+
 ## [0.6.1] - 2026-11-30
 ### Added
 - **Native Right-Click Context Menu**: Replaced WebView2's default browser menu with a full download context menu (**Open**, **Show in Explorer**, **Resume / Pause**, **Refresh Download URL**, **Redownload**, **Copy Download URL**, **Copy File Path**, **Verify SHA-256 / MD5**, **Remove from List**, **Delete File & Remove**, and **Properties**).

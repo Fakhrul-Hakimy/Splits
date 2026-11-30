@@ -27,6 +27,10 @@
   WriteRegStr HKCU "Software\Google\Chrome\NativeMessagingHosts\com.fakhrulhakimy.splits" "" "$INSTDIR\com.fakhrulhakimy.splits.json"
   WriteRegStr HKCU "Software\Microsoft\Edge\NativeMessagingHosts\com.fakhrulhakimy.splits" "" "$INSTDIR\com.fakhrulhakimy.splits.json"
   WriteRegStr HKCU "Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.fakhrulhakimy.splits" "" "$INSTDIR\com.fakhrulhakimy.splits.json"
+
+  ; Automatically sync bundled extension into %LOCALAPPDATA%\Splits\extension on every install/upgrade
+  CreateDirectory "$LOCALAPPDATA\Splits\extension"
+  CopyFiles /SILENT "$INSTDIR\extension\*.*" "$LOCALAPPDATA\Splits\extension"
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL

@@ -193,6 +193,8 @@ pub fn run() {
             commands::update_extension,
             commands::pick_folder,
             commands::get_quick_folders,
+            commands::detect_browsers,
+            commands::open_browser_extensions_page,
         ])
         .run(tauri::generate_context!())
         .expect("Error while running Splits");

@@ -5,6 +5,7 @@ import type {
   AppInfo,
   CaptureRequest,
   ChecksumResult,
+  DetectedBrowser,
   DownloadTask,
   EngineEvent,
   QuickFolders,
@@ -31,6 +32,8 @@ const state = {
   config: null as AppConfig | null,
   appInfo: null as AppInfo | null,
   quickFolders: null as QuickFolders | null,
+  detectedBrowsers: [] as DetectedBrowser[],
+  extHelperMsg: null as string | null,
   pendingCapture: null as CaptureRequest | null,
   addSaveDir: "" as string,
   contextMenu: null as null | { x: number; y: number; taskId: string },
@@ -406,22 +409,40 @@ function renderModal(): string {
   }
 
   if (state.modal === "extension") {
+    const browserBtns =
+      state.detectedBrowsers.length > 0
+        ? state.detectedBrowsers
+            .map(
+              (b) =>
+                `<button class="btn btn-primary btn-install-browser" data-browser="${escapeHtml(b.id)}">Open ${escapeHtml(b.name)} Extensions</button>`
+            )
+            .join("")
+        : "";
     return `
       <div class="modal-backdrop" id="modal-backdrop">
-        <div class="modal">
-          <h2>Brave / Edge / Chrome Extension</h2>
+        <div class="modal modal-wide">
+          <h2>Brave / Edge / Chrome Extension (v${escapeHtml(state.appInfo?.extensionVersion ?? "0.6.2")})</h2>
           <p style="color:var(--text-muted);line-height:1.5;margin-bottom:12px;">
-            Splits integrates directly with <strong>Brave</strong>, <strong>Microsoft Edge</strong>, and <strong>Google Chrome</strong>
-            using a Manifest V3 extension that forwards cookies, headers, and auto-launches Splits via Native Messaging.
+            Splits automatically syncs the latest extension to the folder below on every install and app update.
+            Load it <strong>once</strong> in your browser and future updates will apply automatically!
           </p>
           <div class="form-row">
-            <label>Extension Folder Path</label>
+            <label>Auto-Synced Extension Folder</label>
             <div class="code-box">${escapeHtml(state.appInfo?.extensionDir ?? "extension")}</div>
           </div>
+          ${
+            browserBtns
+              ? `<div class="toolbar-group" style="flex-wrap:wrap;margin:10px 0;">${browserBtns}</div>`
+              : ""
+          }
+          ${
+            state.extHelperMsg
+              ? `<div style="font-size:12px;color:#4ade80;margin-bottom:8px;">${escapeHtml(state.extHelperMsg)}</div>`
+              : ""
+          }
           <ol style="padding-left:18px;color:var(--text-muted);line-height:1.7;font-size:12.5px;">
-            <li>Open <code>brave://extensions</code> or <code>edge://extensions</code></li>
-            <li>Turn on <strong>Developer mode</strong></li>
-            <li>Click <strong>Load unpacked</strong> and select the folder above</li>
+            <li>Click your browser button above (the folder path is copied to your clipboard automatically)</li>
+            <li>Turn on <strong>Developer mode</strong> → click <strong>Load unpacked</strong> → paste the path (<code>Ctrl+V</code>)</li>
           </ol>
           <div class="modal-actions">
             <button class="btn" id="btn-open-ext-dir">Open Extension Folder</button>
@@ -823,6 +844,21 @@ function bindEvents() {
     invoke("open_extension_folder");
   });
 
+  document.querySelectorAll<HTMLElement>(".btn-install-browser").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const browserId = btn.dataset.browser || "chrome";
+      try {
+        const extPath = await invoke<string>("open_browser_extensions_page", { browserId });
+        navigator.clipboard?.writeText(extPath).catch(() => {});
+        state.extHelperMsg = `Opened extensions page & copied "${extPath}" to clipboard — just click Load unpacked and press Ctrl+V!`;
+        render();
+      } catch (err) {
+        state.extHelperMsg = `Could not launch browser: ${err}`;
+        render();
+      }
+    });
+  });
+
   const searchInput = document.getElementById("search-input") as HTMLInputElement | null;
   searchInput?.addEventListener("input", () => {
     state.search = searchInput.value;
@@ -1095,6 +1131,7 @@ async function bootstrap() {
   state.appInfo = await invoke<AppInfo>("get_app_info");
   state.config = await invoke<AppConfig>("get_settings");
   state.quickFolders = await invoke<QuickFolders>("get_quick_folders");
+  state.detectedBrowsers = await invoke<DetectedBrowser[]>("detect_browsers");
   state.tasks = await invoke<DownloadTask[]>("list_downloads");
   render();
 

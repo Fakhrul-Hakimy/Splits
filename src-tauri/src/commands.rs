@@ -2,8 +2,8 @@ use crate::AppState;
 use serde::Serialize;
 use splits_core::{
     check_for_updates as core_check_updates, compute_checksums, download_update_installer,
-    installed_extension_version, launch_installer, update_browser_extension, AppConfig,
-    CaptureRequest, ChecksumResult, DownloadTask, UpdateCheckResult, UpdateProgress,
+    installed_extension_version, is_newer_version, launch_installer, update_browser_extension,
+    AppConfig, CaptureRequest, ChecksumResult, DownloadTask, UpdateCheckResult, UpdateProgress,
 };
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -178,8 +178,14 @@ pub fn resolve_extension_dir(app: &AppHandle) -> PathBuf {
         });
 
     if let Some(src) = bundled {
-        let needs_seed = !managed.join("manifest.json").exists();
-        if needs_seed {
+        let current_ver = installed_extension_version(&managed);
+        let bundled_ver = installed_extension_version(&src);
+        let needs_sync = match (current_ver, bundled_ver) {
+            (None, _) => true,
+            (Some(cur), Some(bun)) => is_newer_version(&cur, &bun),
+            _ => false,
+        };
+        if needs_sync {
             let _ = copy_dir_recursive(&src, &managed);
         }
     }
@@ -277,6 +283,83 @@ pub async fn pick_folder(app: AppHandle, default_dir: Option<String>) -> Result<
     }
     let picked = builder.blocking_pick_folder();
     Ok(picked.map(|p| p.to_string()))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedBrowser {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub extensions_url: &'static str,
+}
+
+fn find_browser_exe(id: &str) -> Option<PathBuf> {
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let pf = std::env::var("ProgramFiles").unwrap_or_default();
+    let pf86 = std::env::var("ProgramFiles(x86)").unwrap_or_default();
+    let candidates: Vec<PathBuf> = match id {
+        "brave" => vec![
+            PathBuf::from(&pf).join(r"BraveSoftware\Brave-Browser\Application\brave.exe"),
+            PathBuf::from(&pf86).join(r"BraveSoftware\Brave-Browser\Application\brave.exe"),
+            PathBuf::from(&local).join(r"BraveSoftware\Brave-Browser\Application\brave.exe"),
+        ],
+        "edge" => vec![
+            PathBuf::from(&pf86).join(r"Microsoft\Edge\Application\msedge.exe"),
+            PathBuf::from(&pf).join(r"Microsoft\Edge\Application\msedge.exe"),
+        ],
+        "chrome" => vec![
+            PathBuf::from(&pf).join(r"Google\Chrome\Application\chrome.exe"),
+            PathBuf::from(&pf86).join(r"Google\Chrome\Application\chrome.exe"),
+            PathBuf::from(&local).join(r"Google\Chrome\Application\chrome.exe"),
+        ],
+        _ => vec![],
+    };
+    candidates.into_iter().find(|p| p.exists())
+}
+
+#[tauri::command]
+pub fn detect_browsers() -> Vec<DetectedBrowser> {
+    let mut found = Vec::new();
+    if find_browser_exe("brave").is_some() {
+        found.push(DetectedBrowser {
+            id: "brave",
+            name: "Brave",
+            extensions_url: "brave://extensions",
+        });
+    }
+    if find_browser_exe("edge").is_some() {
+        found.push(DetectedBrowser {
+            id: "edge",
+            name: "Microsoft Edge",
+            extensions_url: "edge://extensions",
+        });
+    }
+    if find_browser_exe("chrome").is_some() {
+        found.push(DetectedBrowser {
+            id: "chrome",
+            name: "Google Chrome",
+            extensions_url: "chrome://extensions",
+        });
+    }
+    found
+}
+
+#[tauri::command]
+pub fn open_browser_extensions_page(app: AppHandle, browser_id: String) -> Result<String, String> {
+    let ext_dir = resolve_extension_dir(&app);
+    let ext_str = ext_dir.to_string_lossy().to_string();
+    let url = match browser_id.as_str() {
+        "brave" => "brave://extensions",
+        "edge" => "edge://extensions",
+        _ => "chrome://extensions",
+    };
+    if let Some(exe) = find_browser_exe(&browser_id) {
+        std::process::Command::new(exe)
+            .arg(url)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(ext_str)
 }
 
 #[tauri::command]

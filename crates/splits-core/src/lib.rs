@@ -21,8 +21,8 @@ pub use model::{
 };
 pub use scheduler::DownloadEngine;
 pub use updater::{
-    check_for_updates, download_update_installer, installed_extension_version, launch_installer,
-    update_browser_extension, ReleaseEntry, UpdateCheckResult, UpdateProgress,
+    check_for_updates, download_update_installer, installed_extension_version, is_newer_version,
+    launch_installer, update_browser_extension, ReleaseEntry, UpdateCheckResult, UpdateProgress,
 };
 
 #[cfg(test)]
