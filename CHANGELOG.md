@@ -2,6 +2,11 @@
 
 All notable changes to **Splits** will be documented in this file.
 
+## [0.6.1] - 2026-11-30
+### Added
+- **Native Right-Click Context Menu**: Replaced WebView2's default browser menu with a full download context menu (**Open**, **Show in Explorer**, **Resume / Pause**, **Refresh Download URL**, **Redownload**, **Copy Download URL**, **Copy File Path**, **Verify SHA-256 / MD5**, **Remove from List**, **Delete File & Remove**, and **Properties**).
+- **Download Properties Dialog**: Inspect filename, status, category, size, save path, source/final URLs, streams, range support, MIME type, ETag, and timestamps, with quick actions to copy URL, open in Explorer, or verify checksums.
+
 ## [0.6.0] - 2026-11-30
 ### Performance & Added
 - **True 16-Segment Pure-Rust YouTube Downloads**: YouTube videos are now resolved via `yt-dlp -j` for deciphered direct URLs and downloaded by **Splits' own 16-segment multi-TCP Rust engine** (instead of yt-dlp's single-connection Python downloader), then merged losslessly with hidden `ffmpeg -c copy` (< 0.5s).

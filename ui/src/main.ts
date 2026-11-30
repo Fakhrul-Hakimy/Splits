@@ -33,7 +33,8 @@ const state = {
   quickFolders: null as QuickFolders | null,
   pendingCapture: null as CaptureRequest | null,
   addSaveDir: "" as string,
-  modal: null as null | "add" | "settings" | "extension" | "about" | "refresh" | "checksum" | "updates",
+  contextMenu: null as null | { x: number; y: number; taskId: string },
+  modal: null as null | "add" | "settings" | "extension" | "about" | "refresh" | "checksum" | "updates" | "properties",
   checksumResult: null as ChecksumResult | null,
   updateInfo: null as UpdateCheckResult | null,
   updateChecking: false,
@@ -217,6 +218,7 @@ function render() {
       </footer>
     </div>
     ${renderModal()}
+    ${renderContextMenu()}
   `;
 
   bindEvents();
@@ -597,6 +599,39 @@ function renderModal(): string {
     `;
   }
 
+  if (state.modal === "properties") {
+    const t = getSelectedTask();
+    if (!t) return "";
+    return `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal modal-wide">
+          <h2>Download Properties</h2>
+          <table class="prop-table">
+            <tr><td>File Name</td><td><strong>${escapeHtml(t.filename)}</strong></td></tr>
+            <tr><td>Status</td><td><span class="status-pill status-${t.status}">${t.status}</span></td></tr>
+            <tr><td>Category</td><td style="text-transform:capitalize;">${escapeHtml(t.category)}</td></tr>
+            <tr><td>Size</td><td>${formatBytes(t.totalBytes ?? t.downloadedBytes)} (${formatBytes(t.downloadedBytes)} downloaded)</td></tr>
+            <tr><td>Save Path</td><td>${escapeHtml(t.filePath)}</td></tr>
+            <tr><td>Source URL</td><td>${escapeHtml(t.url)}</td></tr>
+            ${t.finalUrl && t.finalUrl !== t.url ? `<tr><td>Final URL</td><td>${escapeHtml(t.finalUrl)}</td></tr>` : ""}
+            <tr><td>Streams</td><td>${t.maxSegments} max (${t.segments.length || 1} segments) • Resume supported: ${t.supportsRange ? "Yes" : "No"}</td></tr>
+            ${t.mimeType ? `<tr><td>MIME Type</td><td>${escapeHtml(t.mimeType)}</td></tr>` : ""}
+            ${t.etag ? `<tr><td>ETag</td><td>${escapeHtml(t.etag)}</td></tr>` : ""}
+            <tr><td>Created</td><td>${escapeHtml(new Date(t.createdAt).toLocaleString())}</td></tr>
+            ${t.completedAt ? `<tr><td>Completed</td><td>${escapeHtml(new Date(t.completedAt).toLocaleString())}</td></tr>` : ""}
+            ${t.errorMessage ? `<tr><td>Error</td><td style="color:#f87171;">${escapeHtml(t.errorMessage)}</td></tr>` : ""}
+          </table>
+          <div class="modal-actions">
+            <button class="btn" id="prop-copy-url">Copy URL</button>
+            <button class="btn" id="prop-open-folder">Show in Explorer</button>
+            ${t.status === "completed" ? `<button class="btn" id="prop-checksum">Verify SHA-256</button>` : ""}
+            <button class="btn btn-primary" id="modal-close">Close</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   if (state.modal === "about") {
     return `
       <div class="modal-backdrop" id="modal-backdrop">
@@ -623,6 +658,40 @@ function renderModal(): string {
   }
 
   return "";
+}
+
+function renderContextMenu(): string {
+  const cm = state.contextMenu;
+  if (!cm) return "";
+  const task = state.tasks.find((t) => t.id === cm.taskId);
+  if (!task) return "";
+
+  const isCompleted = task.status === "completed";
+  const isActive = ["downloading", "queued", "probing"].includes(task.status);
+  const canResume = !isCompleted && task.status !== "downloading";
+  const left = Math.min(cm.x, window.innerWidth - 235);
+  const top = Math.min(cm.y, window.innerHeight - 360);
+
+  return `
+    <div class="context-menu" id="splits-context-menu" style="left:${Math.max(6, left)}px;top:${Math.max(6, top)}px;">
+      <button class="ctx-item" data-ctx="open" ${!isCompleted ? "disabled" : ""}><span>Open</span></button>
+      <button class="ctx-item" data-ctx="folder"><span>Show in Explorer</span></button>
+      <div class="ctx-sep"></div>
+      <button class="ctx-item" data-ctx="resume" ${!canResume ? "disabled" : ""}><span>Resume Download</span></button>
+      <button class="ctx-item" data-ctx="pause" ${!isActive ? "disabled" : ""}><span>Pause Download</span></button>
+      <button class="ctx-item" data-ctx="refresh" ${isCompleted ? "disabled" : ""}><span>Refresh Download URL</span></button>
+      <button class="ctx-item" data-ctx="redownload"><span>Redownload</span></button>
+      <div class="ctx-sep"></div>
+      <button class="ctx-item" data-ctx="copy-url"><span>Copy Download URL</span></button>
+      <button class="ctx-item" data-ctx="copy-path"><span>Copy File Path</span></button>
+      <button class="ctx-item" data-ctx="checksum" ${!isCompleted ? "disabled" : ""}><span>Verify SHA-256 / MD5</span></button>
+      <div class="ctx-sep"></div>
+      <button class="ctx-item" data-ctx="remove"><span>Remove from List</span></button>
+      <button class="ctx-item danger" data-ctx="delete-file"><span>Delete File & Remove</span></button>
+      <div class="ctx-sep"></div>
+      <button class="ctx-item" data-ctx="properties"><span>Properties</span></button>
+    </div>
+  `;
 }
 
 function bindEvents() {
@@ -776,6 +845,7 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>(".download-row").forEach((el) => {
     el.addEventListener("click", () => {
       state.selectedId = el.dataset.id || null;
+      state.contextMenu = null;
       render();
     });
     el.addEventListener("dblclick", () => {
@@ -784,6 +854,105 @@ function bindEvents() {
         invoke("open_downloaded_file", { path: task.filePath });
       }
     });
+    el.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const id = el.dataset.id || null;
+      if (!id) return;
+      state.selectedId = id;
+      state.contextMenu = { x: e.clientX, y: e.clientY, taskId: id };
+      render();
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>(".ctx-item").forEach((item) => {
+    item.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const action = item.dataset.ctx;
+      const taskId = state.contextMenu?.taskId;
+      const task = state.tasks.find((t) => t.id === taskId);
+      state.contextMenu = null;
+      if (!task || !action) {
+        render();
+        return;
+      }
+
+      if (action === "open") {
+        await invoke("open_downloaded_file", { path: task.filePath });
+      } else if (action === "folder") {
+        await invoke("open_file_location", { path: task.filePath });
+      } else if (action === "resume") {
+        await invoke("resume_download", { id: task.id });
+      } else if (action === "pause") {
+        await invoke("pause_download", { id: task.id });
+      } else if (action === "refresh") {
+        state.modal = "refresh";
+      } else if (action === "redownload") {
+        const added = await invoke<DownloadTask>("add_download", {
+          request: {
+            url: task.url,
+            filename: task.filename,
+            saveDir: task.saveDir,
+            maxSegments: task.maxSegments,
+            startImmediately: true,
+          },
+        });
+        state.selectedId = added.id;
+      } else if (action === "copy-url") {
+        navigator.clipboard?.writeText(task.url).catch(() => {});
+      } else if (action === "copy-path") {
+        navigator.clipboard?.writeText(task.filePath).catch(() => {});
+      } else if (action === "checksum") {
+        state.checksumResult = null;
+        state.modal = "checksum";
+        render();
+        try {
+          state.checksumResult = await invoke<ChecksumResult>("verify_checksum", {
+            path: task.filePath,
+            expected: null,
+          });
+        } catch (err) {
+          alert(`Checksum error: ${err}`);
+          state.modal = null;
+        }
+      } else if (action === "remove") {
+        await invoke("delete_download", { id: task.id, deleteFiles: false });
+        if (state.selectedId === task.id) state.selectedId = null;
+      } else if (action === "delete-file") {
+        await invoke("delete_download", { id: task.id, deleteFiles: true });
+        if (state.selectedId === task.id) state.selectedId = null;
+      } else if (action === "properties") {
+        state.modal = "properties";
+      }
+      render();
+    });
+  });
+
+  document.getElementById("prop-copy-url")?.addEventListener("click", () => {
+    const sel = getSelectedTask();
+    if (sel) navigator.clipboard?.writeText(sel.url).catch(() => {});
+  });
+  document.getElementById("prop-open-folder")?.addEventListener("click", () => {
+    const sel = getSelectedTask();
+    if (sel) invoke("open_file_location", { path: sel.filePath });
+  });
+  document.getElementById("prop-checksum")?.addEventListener("click", async () => {
+    const sel = getSelectedTask();
+    if (!sel) return;
+    state.checksumResult = null;
+    state.modal = "checksum";
+    render();
+    try {
+      state.checksumResult = await invoke<ChecksumResult>("verify_checksum", {
+        path: sel.filePath,
+        expected: null,
+      });
+      render();
+    } catch (err) {
+      alert(`Checksum error: ${err}`);
+      state.modal = null;
+      render();
+    }
   });
 
   document.getElementById("modal-close")?.addEventListener("click", () => {
@@ -902,6 +1071,27 @@ async function runUpdateCheck() {
 }
 
 async function bootstrap() {
+  // Disable WebView2's default browser context menu outside text inputs so Splits feels 100% native
+  window.addEventListener("contextmenu", (e) => {
+    const tag = (e.target as HTMLElement)?.tagName;
+    if (tag !== "INPUT" && tag !== "TEXTAREA") {
+      e.preventDefault();
+    }
+  });
+  window.addEventListener("click", () => {
+    if (state.contextMenu) {
+      state.contextMenu = null;
+      render();
+    }
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && (state.contextMenu || state.modal)) {
+      state.contextMenu = null;
+      state.modal = null;
+      render();
+    }
+  });
+
   state.appInfo = await invoke<AppInfo>("get_app_info");
   state.config = await invoke<AppConfig>("get_settings");
   state.quickFolders = await invoke<QuickFolders>("get_quick_folders");
