@@ -2,6 +2,11 @@
 
 All notable changes to **Splits** will be documented in this file.
 
+## [0.6.0] - 2026-11-30
+### Performance & Added
+- **True 16-Segment Pure-Rust YouTube Downloads**: YouTube videos are now resolved via `yt-dlp -j` for deciphered direct URLs and downloaded by **Splits' own 16-segment multi-TCP Rust engine** (instead of yt-dlp's single-connection Python downloader), then merged losslessly with hidden `ffmpeg -c copy` (< 0.5s).
+- **Real Live YouTube Progress, Segment Bars, Speed & ETA**: YouTube downloads now display live 0% → 100% progress, real MB/s speed, ETA, and all 16 live segment bars filling in real time (and fallback streams now pass `--no-quiet` + `PYTHONUNBUFFERED=1`).
+
 ## [0.5.0] - 2026-11-30
 ### Added
 - **Splits Save-Location Popup**: Intercepted browser downloads now suppress the browser's native Save As dialog and open Splits' own clean **Save Download** dialog with an editable filename, **Browse...** folder picker, and 1-click quick-folder pills (`Downloads`, `Desktop`, `Videos`, `Documents`).

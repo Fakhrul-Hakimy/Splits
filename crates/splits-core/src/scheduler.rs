@@ -628,11 +628,13 @@ impl DownloadEngine {
         let progress = Arc::new(LiveProgress::new(0, vec![]));
 
         let dl_fut = crate::ytdlp::download_with_ytdlp(
+            self.client.clone(),
             &task.url,
             &task.save_dir,
             quality.as_deref(),
             task.max_segments,
             Arc::clone(&progress),
+            Arc::clone(&self.rate_limiter),
             cancel.clone(),
             |total, fname| {
                 let mut tasks = self.tasks.write().unwrap();
@@ -659,7 +661,7 @@ impl DownloadEngine {
                 _ = interval.tick() => {
                     let now = Instant::now();
                     let dt = now.duration_since(last_tick).as_secs_f64().max(0.05);
-                    let (dl, active, _) = progress.snapshot();
+                    let (dl, active, segs) = progress.snapshot();
                     let delta = dl.saturating_sub(last_bytes);
                     let inst = delta as f64 / dt;
                     smoothed_speed = if smoothed_speed == 0.0 { inst } else { smoothed_speed * 0.65 + inst * 0.35 };
@@ -673,6 +675,7 @@ impl DownloadEngine {
                             t.downloaded_bytes = dl;
                             t.speed_bps = speed_bps;
                             t.active_connections = active;
+                            t.segments = segs;
                             t.eta_seconds = t.total_bytes.and_then(|tot| {
                                 if speed_bps > 0 && tot > dl { Some((tot - dl) / speed_bps) } else { None }
                             });
