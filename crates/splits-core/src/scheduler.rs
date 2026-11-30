@@ -103,6 +103,10 @@ impl DownloadEngine {
         self.tasks.read().unwrap().get(id).cloned()
     }
 
+    pub fn request_capture_prompt(&self, request: CaptureRequest) {
+        let _ = self.events_tx.send(EngineEvent::CapturePrompt { request });
+    }
+
     pub async fn add_download(self: &Arc<Self>, req: CaptureRequest) -> Result<DownloadTask> {
         url::Url::parse(&req.url).map_err(|e| EngineError::InvalidUrl(e.to_string()))?;
 

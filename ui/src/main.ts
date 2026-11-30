@@ -3,9 +3,11 @@ import { listen } from "@tauri-apps/api/event";
 import type {
   AppConfig,
   AppInfo,
+  CaptureRequest,
   ChecksumResult,
   DownloadTask,
   EngineEvent,
+  QuickFolders,
   UpdateCheckResult,
   UpdateProgress,
 } from "./types";
@@ -28,6 +30,9 @@ const state = {
   search: "",
   config: null as AppConfig | null,
   appInfo: null as AppInfo | null,
+  quickFolders: null as QuickFolders | null,
+  pendingCapture: null as CaptureRequest | null,
+  addSaveDir: "" as string,
   modal: null as null | "add" | "settings" | "extension" | "about" | "refresh" | "checksum" | "updates",
   checksumResult: null as ChecksumResult | null,
   updateInfo: null as UpdateCheckResult | null,
@@ -284,28 +289,52 @@ function renderModal(): string {
   if (!state.modal) return "";
 
   if (state.modal === "add") {
+    const cap = state.pendingCapture;
+    const defaultDir = state.addSaveDir || state.config?.downloadDir || "";
+    const qf = state.quickFolders;
+    const pill = (label: string, path: string) =>
+      `<button type="button" class="folder-pill ${defaultDir === path ? "active" : ""}" data-folder="${escapeHtml(path)}">${label}</button>`;
+
     return `
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="modal">
-          <h2>Add New Download</h2>
+          <h2>${cap ? "Save Download with Splits" : "Add New Download"}</h2>
           <div class="form-row">
             <label>Download URL</label>
-            <input id="add-url" type="text" placeholder="https://example.com/file.zip" autofocus />
+            <input id="add-url" type="text" placeholder="https://example.com/file.zip" value="${escapeHtml(cap?.url ?? "")}" autofocus />
           </div>
           <div class="form-grid">
             <div class="form-row">
-              <label>Custom Filename (optional)</label>
-              <input id="add-filename" type="text" placeholder="Auto-detect" />
+              <label>File Name</label>
+              <input id="add-filename" type="text" placeholder="Auto-detect" value="${escapeHtml(cap?.filename ?? "")}" />
             </div>
             <div class="form-row">
-              <label>Max Segments (1–32)</label>
-              <input id="add-segments" type="number" min="1" max="32" value="${state.config?.defaultSegments ?? 8}" />
+              <label>Max Streams (1–32)</label>
+              <input id="add-segments" type="number" min="1" max="32" value="${cap?.maxSegments ?? state.config?.defaultSegments ?? 16}" />
             </div>
           </div>
           <div class="form-row">
-            <label>Referer / Cookie Header (optional)</label>
-            <input id="add-cookie" type="text" placeholder="session=abc123; ..." />
+            <label>Save Location</label>
+            <div class="input-with-btn">
+              <input id="add-savedir" type="text" value="${escapeHtml(defaultDir)}" />
+              <button type="button" class="btn" id="btn-browse-folder">Browse...</button>
+            </div>
+            ${
+              qf
+                ? `<div class="quick-folders">
+                     ${pill("Downloads", qf.downloads)}
+                     ${pill("Desktop", qf.desktop)}
+                     ${pill("Videos", qf.videos)}
+                     ${pill("Documents", qf.documents)}
+                   </div>`
+                : ""
+            }
           </div>
+          ${
+            cap?.videoQuality
+              ? `<div style="font-size:12px;color:#60a5fa;margin-bottom:8px;">Video Quality: <strong>${escapeHtml(cap.videoQuality)}</strong></div>`
+              : ""
+          }
           <div class="modal-actions">
             <button class="btn" id="modal-close">Cancel</button>
             <button class="btn btn-primary" id="modal-add-submit">Start Download</button>
@@ -598,6 +627,8 @@ function renderModal(): string {
 
 function bindEvents() {
   document.getElementById("btn-add")?.addEventListener("click", () => {
+    state.pendingCapture = null;
+    state.addSaveDir = state.config?.downloadDir || "";
     state.modal = "add";
     render();
   });
@@ -756,34 +787,64 @@ function bindEvents() {
   });
 
   document.getElementById("modal-close")?.addEventListener("click", () => {
+    state.pendingCapture = null;
     state.modal = null;
     render();
   });
 
   document.getElementById("modal-backdrop")?.addEventListener("click", (e) => {
     if ((e.target as HTMLElement).id === "modal-backdrop") {
+      state.pendingCapture = null;
       state.modal = null;
       render();
     }
   });
 
+  document.getElementById("btn-browse-folder")?.addEventListener("click", async () => {
+    const cur = (document.getElementById("add-savedir") as HTMLInputElement)?.value || state.addSaveDir;
+    const picked = await invoke<string | null>("pick_folder", { defaultDir: cur || null });
+    if (picked) {
+      state.addSaveDir = picked;
+      const input = document.getElementById("add-savedir") as HTMLInputElement | null;
+      if (input) input.value = picked;
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>(".folder-pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      const folder = pill.dataset.folder || "";
+      state.addSaveDir = folder;
+      const input = document.getElementById("add-savedir") as HTMLInputElement | null;
+      if (input) input.value = folder;
+      document.querySelectorAll(".folder-pill").forEach((p) => p.classList.remove("active"));
+      pill.classList.add("active");
+    });
+  });
+
   document.getElementById("modal-add-submit")?.addEventListener("click", async () => {
     const url = (document.getElementById("add-url") as HTMLInputElement).value.trim();
     const filename = (document.getElementById("add-filename") as HTMLInputElement).value.trim();
-    const segments = parseInt((document.getElementById("add-segments") as HTMLInputElement).value, 10) || 8;
-    const cookies = (document.getElementById("add-cookie") as HTMLInputElement).value.trim();
+    const segments = parseInt((document.getElementById("add-segments") as HTMLInputElement).value, 10) || 16;
+    const saveDir = (document.getElementById("add-savedir") as HTMLInputElement).value.trim();
     if (!url) return;
+    const cap = state.pendingCapture;
     try {
       const task = await invoke<DownloadTask>("add_download", {
         request: {
           url,
           filename: filename || null,
+          saveDir: saveDir || null,
           maxSegments: segments,
-          cookies: cookies || null,
+          cookies: cap?.cookies || null,
+          referer: cap?.referer || null,
+          userAgent: cap?.userAgent || null,
+          headers: cap?.headers || {},
+          videoQuality: cap?.videoQuality || null,
           startImmediately: true,
         },
       });
       state.selectedId = task.id;
+      state.pendingCapture = null;
       state.modal = null;
       render();
     } catch (err) {
@@ -843,6 +904,7 @@ async function runUpdateCheck() {
 async function bootstrap() {
   state.appInfo = await invoke<AppInfo>("get_app_info");
   state.config = await invoke<AppConfig>("get_settings");
+  state.quickFolders = await invoke<QuickFolders>("get_quick_folders");
   state.tasks = await invoke<DownloadTask[]>("list_downloads");
   render();
 
@@ -870,6 +932,10 @@ async function bootstrap() {
     } else if (ev.type === "taskRemoved") {
       state.tasks = state.tasks.filter((t) => t.id !== ev.id);
       if (state.selectedId === ev.id) state.selectedId = null;
+    } else if (ev.type === "capturePrompt") {
+      state.pendingCapture = ev.request;
+      state.addSaveDir = ev.request.saveDir || state.config?.downloadDir || "";
+      state.modal = "add";
     }
     render();
   });

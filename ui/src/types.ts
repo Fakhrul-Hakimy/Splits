@@ -114,9 +114,31 @@ export interface ChecksumResult {
   matchesExpected: boolean | null;
 }
 
+export interface QuickFolders {
+  downloads: string;
+  desktop: string;
+  videos: string;
+  documents: string;
+}
+
+export interface CaptureRequest {
+  url: string;
+  filename?: string | null;
+  saveDir?: string | null;
+  referer?: string | null;
+  userAgent?: string | null;
+  cookies?: string | null;
+  headers?: Record<string, string>;
+  maxSegments?: number | null;
+  startImmediately?: boolean | null;
+  videoQuality?: string | null;
+  promptUser?: boolean | null;
+}
+
 export type EngineEvent =
   | { type: "taskAdded"; task: DownloadTask }
   | { type: "taskUpdated"; task: DownloadTask }
   | { type: "taskRemoved"; id: string }
   | { type: "taskCompleted"; task: DownloadTask }
-  | { type: "taskFailed"; id: string; error: string };
+  | { type: "taskFailed"; id: string; error: string }
+  | { type: "capturePrompt"; request: CaptureRequest };

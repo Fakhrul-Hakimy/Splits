@@ -10,6 +10,9 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt as StdCommandExt;
+
 const YTDLP_RELEASE_URL: &str =
     "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
 const FFMPEG_RELEASE_URL: &str =
@@ -17,6 +20,16 @@ const FFMPEG_RELEASE_URL: &str =
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn run_hidden_std_cmd(program: &str, args: &[&str]) -> std::io::Result<std::process::ExitStatus> {
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.status()
+}
 
 /// Returns true if `url` belongs to YouTube or another major video platform best handled by yt-dlp.
 pub fn is_video_platform_url(url: &str) -> bool {
@@ -65,12 +78,7 @@ pub async fn ensure_ffmpeg() -> Result<Option<PathBuf>> {
     }
 
     // Check if ffmpeg is already on PATH
-    if let Ok(status) = std::process::Command::new("ffmpeg")
-        .arg("-version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-    {
+    if let Ok(status) = run_hidden_std_cmd("ffmpeg", &["-version"]) {
         if status.success() {
             return Ok(None); // yt-dlp will find it on PATH automatically
         }
@@ -98,11 +106,7 @@ pub async fn ensure_ffmpeg() -> Result<Option<PathBuf>> {
              Expand-Archive -Path '{zip_str}' -DestinationPath '{ext_str}' -Force; \
              Get-ChildItem -Path '{ext_str}' -Recurse -Include 'ffmpeg.exe','ffprobe.exe' | Copy-Item -Destination '{bin_str}' -Force"
         );
-        let _ = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let _ = run_hidden_std_cmd("powershell", &["-NoProfile", "-NonInteractive", "-Command", &ps]);
     }
 
     let _ = std::fs::remove_file(&zip_path);
@@ -125,12 +129,7 @@ pub async fn ensure_ytdlp() -> Result<PathBuf> {
     }
 
     // 2. Check if user already has yt-dlp on PATH
-    if let Ok(status) = std::process::Command::new("yt-dlp")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-    {
+    if let Ok(status) = run_hidden_std_cmd("yt-dlp", &["--version"]) {
         if status.success() {
             return Ok(PathBuf::from("yt-dlp"));
         }
@@ -200,6 +199,7 @@ where
     let mut cmd = Command::new(&bin);
     cmd.args([
         "--no-playlist",
+        "--progress",
         "--newline",
         "--no-warnings",
         "--concurrent-fragments",
@@ -235,40 +235,24 @@ where
         .stdout
         .take()
         .ok_or_else(|| EngineError::Other("Failed to capture yt-dlp stdout".to_string()))?;
-    let stderr = child.stderr.take();
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| EngineError::Other("Failed to capture yt-dlp stderr".to_string()))?;
 
-    // Drain stderr in background so pipe never fills
-    let stderr_handle = tokio::spawn(async move {
-        let mut err_lines = Vec::new();
-        if let Some(se) = stderr {
-            let mut reader = BufReader::new(se).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
-                if !line.trim().is_empty() {
-                    err_lines.push(line);
-                }
-            }
-        }
-        err_lines
-    });
-
-    let mut reader = BufReader::new(stdout).lines();
+    let mut out_lines = BufReader::new(stdout).lines();
+    let mut err_lines_reader = BufReader::new(stderr).lines();
+    let mut err_lines: Vec<String> = Vec::new();
     let mut final_file: Option<PathBuf> = None;
     let mut last_total: u64 = 0;
+    let mut out_done = false;
+    let mut err_done = false;
 
-    loop {
-        let line_res = tokio::select! {
-            _ = cancel.cancelled() => {
-                let _ = child.kill().await;
-                progress.active_connections.store(0, Ordering::Relaxed);
-                return Err(EngineError::Cancelled);
-            }
-            l = reader.next_line() => l,
-        };
-
-        let Ok(Some(line)) = line_res else {
-            break;
-        };
-
+    let parse_line = |line: &str,
+                      progress: &LiveProgress,
+                      last_total: &mut u64,
+                      final_file: &mut Option<PathBuf>,
+                      on_total_known: &mut F| {
         if let Some(rest) = line.strip_prefix("SPLITS_PROG|") {
             let parts: Vec<&str> = rest.split('|').collect();
             if parts.len() >= 3 {
@@ -282,23 +266,50 @@ where
                 if dl > 0 {
                     progress.downloaded_bytes.store(dl, Ordering::Relaxed);
                 }
-                if total > 0 && total != last_total {
-                    last_total = total;
+                if total > 0 && total != *last_total {
+                    *last_total = total;
                     on_total_known(total, None);
                 }
             }
         } else if let Some(path_str) = line.strip_prefix("SPLITS_FILE|") {
             let p = PathBuf::from(path_str.trim());
             if let Some(fname) = p.file_name().and_then(|s| s.to_str()) {
-                on_total_known(last_total, Some(fname.to_string()));
+                on_total_known(*last_total, Some(fname.to_string()));
             }
-            final_file = Some(p);
+            *final_file = Some(p);
+        }
+    };
+
+    while !out_done || !err_done {
+        tokio::select! {
+            _ = cancel.cancelled() => {
+                let _ = child.kill().await;
+                progress.active_connections.store(0, Ordering::Relaxed);
+                return Err(EngineError::Cancelled);
+            }
+            res = out_lines.next_line(), if !out_done => {
+                match res {
+                    Ok(Some(line)) => parse_line(&line, &progress, &mut last_total, &mut final_file, &mut on_total_known),
+                    _ => out_done = true,
+                }
+            }
+            res = err_lines_reader.next_line(), if !err_done => {
+                match res {
+                    Ok(Some(line)) => {
+                        if line.starts_with("SPLITS_PROG|") || line.starts_with("SPLITS_FILE|") {
+                            parse_line(&line, &progress, &mut last_total, &mut final_file, &mut on_total_known);
+                        } else if !line.trim().is_empty() {
+                            err_lines.push(line);
+                        }
+                    }
+                    _ => err_done = true,
+                }
+            }
         }
     }
 
     let status = child.wait().await?;
     progress.active_connections.store(0, Ordering::Relaxed);
-    let err_lines = stderr_handle.await.unwrap_or_default();
 
     if !status.success() {
         let msg = err_lines

@@ -7,6 +7,16 @@ use splits_core::{
 };
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickFolders {
+    pub downloads: String,
+    pub desktop: String,
+    pub videos: String,
+    pub documents: String,
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -257,4 +267,28 @@ pub async fn update_extension(app: AppHandle, extension_url: String) -> Result<S
     update_browser_extension(&extension_url, &ext_dir)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn pick_folder(app: AppHandle, default_dir: Option<String>) -> Result<Option<String>, String> {
+    let mut builder = app.dialog().file();
+    if let Some(dir) = default_dir.filter(|s| !s.trim().is_empty()) {
+        builder = builder.set_directory(PathBuf::from(dir));
+    }
+    let picked = builder.blocking_pick_folder();
+    Ok(picked.map(|p| p.to_string()))
+}
+
+#[tauri::command]
+pub fn get_quick_folders() -> QuickFolders {
+    let dl = dirs::download_dir().unwrap_or_else(|| PathBuf::from("."));
+    let desk = dirs::desktop_dir().unwrap_or_else(|| dl.clone());
+    let vid = dirs::video_dir().unwrap_or_else(|| dl.clone());
+    let doc = dirs::document_dir().unwrap_or_else(|| dl.clone());
+    QuickFolders {
+        downloads: dl.to_string_lossy().to_string(),
+        desktop: desk.to_string_lossy().to_string(),
+        videos: vid.to_string_lossy().to_string(),
+        documents: doc.to_string_lossy().to_string(),
+    }
 }

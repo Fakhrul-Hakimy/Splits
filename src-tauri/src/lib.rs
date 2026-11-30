@@ -52,6 +52,13 @@ pub fn run() {
             let mut rx = engine.subscribe();
             tauri::async_runtime::spawn(async move {
                 while let Ok(event) = rx.recv().await {
+                    if matches!(event, splits_core::EngineEvent::CapturePrompt { .. }) {
+                        if let Some(w) = handle.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.unminimize();
+                            let _ = w.set_focus();
+                        }
+                    }
                     let _ = handle.emit("splits://engine-event", &event);
                 }
             });
@@ -184,6 +191,8 @@ pub fn run() {
             commands::check_for_updates,
             commands::install_update,
             commands::update_extension,
+            commands::pick_folder,
+            commands::get_quick_folders,
         ])
         .run(tauri::generate_context!())
         .expect("Error while running Splits");

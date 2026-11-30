@@ -286,9 +286,24 @@ chrome.webRequest.onHeadersReceived.addListener(
   ["responseHeaders"]
 );
 
+let cachedSettings = { ...DEFAULT_SETTINGS };
+
+chrome.storage.sync.get(DEFAULT_SETTINGS, (stored) => {
+  cachedSettings = { ...DEFAULT_SETTINGS, ...stored };
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "sync") {
+    for (const [k, v] of Object.entries(changes)) {
+      cachedSettings[k] = v.newValue;
+    }
+  }
+});
+
 async function getSettings() {
   const stored = await chrome.storage.sync.get(DEFAULT_SETTINGS);
-  return { ...DEFAULT_SETTINGS, ...stored };
+  cachedSettings = { ...DEFAULT_SETTINGS, ...stored };
+  return cachedSettings;
 }
 
 function getExtensionFromFilenameOrUrl(filename, url) {
@@ -348,7 +363,7 @@ async function recordCapture(entry) {
   await chrome.storage.local.set({ recentCaptures: recentCaptures.slice(0, 15) });
 }
 
-async function handoffToSplits(url, filename, refererHint, videoQuality = null) {
+async function handoffToSplits(url, filename, refererHint, videoQuality = null, promptUser = true) {
   const cached = headerCache.get(url) || {};
   const cookies = await getCookieHeader(url);
   const payload = {
@@ -359,19 +374,20 @@ async function handoffToSplits(url, filename, refererHint, videoQuality = null) 
     cookies,
     headers: cached.headers || {},
     startImmediately: true,
-    videoQuality: videoQuality || null
+    videoQuality: videoQuality || null,
+    promptUser: Boolean(promptUser)
   };
   return sendNative({ action: "capture", payload });
 }
 
-// Intercept browser downloads seamlessly with zero-loss fallback
-chrome.downloads.onCreated.addListener(async (item) => {
+// Intercept browser downloads SYNCHRONOUSLY before Brave/Edge opens its Save As dialog
+chrome.downloads.onCreated.addListener((item) => {
   const url = item.finalUrl || item.url;
   if (!url || (!url.startsWith("http://") && !url.startsWith("https://"))) {
     return;
   }
 
-  const settings = await getSettings();
+  const settings = cachedSettings;
   if (!settings.enabled) return;
   if (isDomainExcluded(url, settings.excludedDomains)) return;
 
@@ -384,33 +400,23 @@ chrome.downloads.onCreated.addListener(async (item) => {
     return;
   }
 
-  try {
-    await chrome.downloads.pause(item.id);
-  } catch {
-    // Ignore
-  }
+  // Cancel immediately (synchronously) to suppress the browser's Save As dialog,
+  // then open Splits' own clean Save-Location popup!
+  chrome.downloads.cancel(item.id, () => {
+    chrome.downloads.erase({ id: item.id });
+  });
 
-  const resp = await handoffToSplits(url, suggestedName || null, item.referrer || null);
-
-  if (resp && resp.ok) {
-    try {
-      await chrome.downloads.cancel(item.id);
-      await chrome.downloads.erase({ id: item.id });
-    } catch {
-      // Ignore cleanup errors
+  handoffToSplits(url, suggestedName || null, item.referrer || null, null, true).then(
+    async (resp) => {
+      if (resp && resp.ok) {
+        await recordCapture({
+          filename: resp.data?.filename || suggestedName || url,
+          url,
+          status: "captured"
+        });
+      }
     }
-    await recordCapture({
-      filename: resp.data?.filename || suggestedName || url,
-      url,
-      status: "captured"
-    });
-  } else {
-    try {
-      await chrome.downloads.resume(item.id);
-    } catch {
-      // Already completed or cancelled
-    }
-  }
+  );
 });
 
 // Context Menu: "Download with Splits"

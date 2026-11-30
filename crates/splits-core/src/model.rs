@@ -208,6 +208,8 @@ pub struct CaptureRequest {
     pub start_immediately: Option<bool>,
     /// Optional video quality preset for YouTube/video platforms ("best", "1080p", "720p", "480p", "audio")
     pub video_quality: Option<String>,
+    /// If true, open Splits' clean Save-Location popup before starting the download
+    pub prompt_user: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -229,4 +231,5 @@ pub enum EngineEvent {
     TaskRemoved { id: String },
     TaskCompleted { task: DownloadTask },
     TaskFailed { id: String, error: String },
+    CapturePrompt { request: CaptureRequest },
 }

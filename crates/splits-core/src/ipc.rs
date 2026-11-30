@@ -141,6 +141,20 @@ async fn capture_handler(
     if !is_authorized(&headers, &state.token) {
         return Err((StatusCode::UNAUTHORIZED, "Unauthorized".to_string()));
     }
+    if req.prompt_user == Some(true) {
+        let fname = req
+            .filename
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| crate::probe::filename_from_url(&req.url))
+            .unwrap_or_else(|| "download".to_string());
+        state.engine.request_capture_prompt(req);
+        return Ok(Json(CaptureResponse {
+            ok: true,
+            task_id: "prompt".to_string(),
+            filename: fname,
+        }));
+    }
     let task = state
         .engine
         .add_download(req)

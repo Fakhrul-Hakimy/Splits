@@ -264,6 +264,8 @@ pub async fn update_browser_extension(zip_url: &str, dest_dir: &Path) -> Result<
 
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let zip_str = zip_path.to_string_lossy().replace('\'', "''");
         let dst_str = dest_dir.to_string_lossy().replace('\'', "''");
         let ps_cmd = format!(
@@ -271,6 +273,7 @@ pub async fn update_browser_extension(zip_url: &str, dest_dir: &Path) -> Result<
         );
         let status = std::process::Command::new("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
+            .creation_flags(CREATE_NO_WINDOW)
             .status()?;
         if !status.success() {
             return Err(EngineError::Other(
