@@ -2,6 +2,10 @@
 
 All notable changes to **Splits** will be documented in this file.
 
+## [0.6.3] - 2026-11-30
+### Fixed
+- **No Blank CMD Flash When Opening Files**: Switched `open_downloaded_file` from `cmd /C start` to native Windows `ShellExecuteW` via `tauri-plugin-opener`, opening downloaded files cleanly with zero console window flash.
+
 ## [0.6.2] - 2026-11-30
 ### Added
 - **Automatic Extension Sync on Install & Update**: Both the Windows NSIS installer (`hooks.nsh`) and Splits startup now automatically sync the newest browser extension into `%LOCALAPPDATA%\Splits\extension` whenever a newer version is installed.
