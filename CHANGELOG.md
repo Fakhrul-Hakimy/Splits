@@ -2,6 +2,12 @@
 
 All notable changes to **Splits** will be documented in this file.
 
+## [0.7.2] - 2026-12-06
+### Improved & Added
+- **Cleaner Toolbar & Button Placement**: Streamlined the top header bar to focus on **Add URL**, **Bulk Download**, and clean ghost-style app utilities (**Extension**, **Updates**, **Settings**, **About**), while moving download controls (**Resume**, **Pause**, **Folder**, **SHA-256**, **Refresh URL**, **Delete**, **Pause All**, **Resume All**) into a dedicated action bar directly above the download table.
+- **Larger Default Window Size**: Increased default window dimensions to **1240×760** (min **960×600**) for a roomier, less cramped desktop layout on startup.
+- **Bug Report & Contact Info**: Added a **Report a Bug** card (`fakhrulhakimy93@gmail.com` with clickable email link and 1-click Copy button) to the sidebar footer, **About Splits** modal, and bottom status bar.
+
 ## [0.7.1] - 2026-12-05
 ### Improved & Fixed
 - **Unified Browser Extension Selector (Brave, Edge, Chrome, Opera & Opera GX)**: Replaced multiple per-browser buttons with a clean **Choose Your Browser** dropdown (always listing Brave, Microsoft Edge, Google Chrome, Opera, and Opera GX, plus Windows Registry `App Paths` detection) paired with a single **Open Extension Setup** button and 1-click copy buttons for both the extensions URL and extension folder path.

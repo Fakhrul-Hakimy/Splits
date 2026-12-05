@@ -257,6 +257,9 @@ function renderQuickFolderPills(currentDir: string): string {
 }
 
 // Mount the static application shell ONCE so interactive controls are never destroyed during 5Hz progress ticks
+const CONTACT_EMAIL = "fakhrulhakimy93@gmail.com";
+const BUG_MAILTO = `mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent("Splits Bug Report")}`;
+
 function mountShell() {
   const root = document.getElementById("app");
   if (!root) return;
@@ -269,54 +272,88 @@ function mountShell() {
             <span class="brand-badge">S</span>
             <span>Splits</span>
           </div>
-          <button class="btn btn-primary" id="btn-add">+ Add URL</button>
-          <button class="btn" id="btn-bulk">+ Bulk Download</button>
-          <button class="btn" id="btn-resume" disabled>Resume</button>
-          <button class="btn" id="btn-pause" disabled>Pause</button>
-          <button class="btn btn-danger" id="btn-delete" disabled>Delete</button>
-          <button class="btn hidden" id="btn-open-folder">Show in Folder</button>
-          <button class="btn hidden" id="btn-checksum">SHA-256</button>
-          <button class="btn hidden" id="btn-refresh-url">Refresh URL</button>
+          <button class="btn btn-primary" id="btn-add" title="Add a single download URL">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            <span>Add URL</span>
+          </button>
+          <button class="btn" id="btn-bulk" title="Queue multiple URLs or numbered parts at once">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+            <span>Bulk Download</span>
+          </button>
         </div>
         <div class="toolbar-group">
-          <button class="btn" id="btn-updates">
+          <button class="btn btn-ghost" id="btn-extension" title="Install or manage browser extension">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+            <span>Extension</span>
+          </button>
+          <button class="btn btn-ghost" id="btn-updates" title="Check for app & extension updates">
             <span class="update-dot hidden" id="update-dot"></span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             <span>Updates</span>
           </button>
-          <button class="btn" id="btn-extension">Browser Extension</button>
-          <button class="btn" id="btn-settings">Settings</button>
-          <button class="btn" id="btn-about">About</button>
+          <button class="btn btn-ghost" id="btn-settings" title="Configure downloads, speed limit, and folders">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Settings</span>
+          </button>
+          <button class="btn btn-ghost" id="btn-about" title="About Splits & Report a Bug">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            <span>About</span>
+          </button>
         </div>
       </header>
 
       <div class="main-body">
         <aside class="sidebar">
-          <div class="sidebar-section">Status</div>
-          ${navItemHtml("all", "All Downloads")}
-          ${navItemHtml("downloading", "Active")}
-          ${navItemHtml("paused", "Paused / Failed")}
-          ${navItemHtml("completed", "Completed")}
-          <div class="sidebar-section">Categories</div>
-          ${navItemHtml("programs", "Programs")}
-          ${navItemHtml("compressed", "Compressed")}
-          ${navItemHtml("videos", "Videos")}
-          ${navItemHtml("documents", "Documents")}
-          ${navItemHtml("music", "Music")}
+          <div class="sidebar-nav">
+            <div class="sidebar-section">Status</div>
+            ${navItemHtml("all", "All Downloads")}
+            ${navItemHtml("downloading", "Active")}
+            ${navItemHtml("paused", "Paused / Failed")}
+            ${navItemHtml("completed", "Completed")}
+            <div class="sidebar-section">Categories</div>
+            ${navItemHtml("programs", "Programs")}
+            ${navItemHtml("compressed", "Compressed")}
+            ${navItemHtml("videos", "Videos")}
+            ${navItemHtml("documents", "Documents")}
+            ${navItemHtml("music", "Music")}
+          </div>
+
+          <div class="sidebar-footer">
+            <div class="bug-card">
+              <div class="bug-card-title">Report a Bug</div>
+              <div class="bug-card-desc">Found an issue or feedback? Email the developer:</div>
+              <div class="bug-email-row">
+                <a class="bug-email-link" href="${BUG_MAILTO}" title="Email ${CONTACT_EMAIL}">${CONTACT_EMAIL}</a>
+                <button type="button" class="bug-copy-btn" id="btn-copy-bug-email" title="Copy email address">Copy</button>
+              </div>
+            </div>
+          </div>
         </aside>
 
         <main class="content">
-          <div class="search-bar">
-            <input class="search-input" id="search-input" type="text" placeholder="Filter by filename or URL..." value="" />
-            <div class="toolbar-group">
-              <button class="btn" id="btn-pause-all">Pause All</button>
-              <button class="btn" id="btn-resume-all">Resume All</button>
+          <div class="action-bar">
+            <div class="search-wrap">
+              <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input class="search-input" id="search-input" type="text" placeholder="Filter by filename or URL..." value="" />
+            </div>
+
+            <div class="action-controls">
+              <button class="btn btn-sm" id="btn-resume" disabled title="Resume selected download">Resume</button>
+              <button class="btn btn-sm" id="btn-pause" disabled title="Pause selected download">Pause</button>
+              <button class="btn btn-sm hidden" id="btn-open-folder" title="Show selected file in Explorer">Folder</button>
+              <button class="btn btn-sm hidden" id="btn-checksum" title="Verify SHA-256 / MD5 checksum">SHA-256</button>
+              <button class="btn btn-sm hidden" id="btn-refresh-url" title="Update expired download URL">Refresh URL</button>
+              <button class="btn btn-sm btn-danger" id="btn-delete" disabled title="Remove selected download from list">Delete</button>
+              <div class="toolbar-sep"></div>
+              <button class="btn btn-sm" id="btn-pause-all" title="Pause all active downloads">Pause All</button>
+              <button class="btn btn-sm" id="btn-resume-all" title="Resume all paused/failed downloads">Resume All</button>
             </div>
           </div>
 
           <div class="table-wrap" id="table-wrap">
             <div class="empty-state" id="empty-state">
               <h3>No downloads here yet</h3>
-              <p>Click <strong>+ Add URL</strong>, <strong>+ Bulk Download</strong>, or download any file in Brave, Edge, Chrome, or Opera with the Splits extension.</p>
+              <p>Click <strong>Add URL</strong>, <strong>Bulk Download</strong>, or download any file in Brave, Edge, Chrome, or Opera with the Splits extension.</p>
             </div>
             <table class="download-table hidden" id="download-table">
               <thead>
@@ -346,7 +383,9 @@ function mountShell() {
           Total Speed: <strong id="stat-speed">—</strong>
         </div>
         <div>
-          Splits v<span id="stat-version">0.7.1</span> &nbsp;•&nbsp; Registered to <strong id="stat-author">fakhrulhakimy</strong> (MIT)
+          Splits v<span id="stat-version">0.7.2</span> &nbsp;•&nbsp;
+          <a class="status-link" href="${BUG_MAILTO}" title="Report a bug via email">Report Bug (${CONTACT_EMAIL})</a> &nbsp;•&nbsp;
+          <strong id="stat-author">fakhrulhakimy</strong> (MIT)
         </div>
       </footer>
     </div>
@@ -550,7 +589,7 @@ function updateStatusBar() {
   const speedEl = document.getElementById("stat-speed");
   if (speedEl) speedEl.textContent = formatSpeed(totalSpeed);
   const verEl = document.getElementById("stat-version");
-  if (verEl) verEl.textContent = state.appInfo?.version ?? "0.7.1";
+  if (verEl) verEl.textContent = state.appInfo?.version ?? "0.7.2";
   const authorEl = document.getElementById("stat-author");
   if (authorEl) authorEl.textContent = state.appInfo?.author ?? "fakhrulhakimy";
 }
@@ -967,7 +1006,7 @@ function renderModal() {
     html = `
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="modal modal-wide">
-          <h2>Browser Extension Setup (v${escapeHtml(state.appInfo?.extensionVersion ?? "0.7.1")})</h2>
+          <h2>Browser Extension Setup (v${escapeHtml(state.appInfo?.extensionVersion ?? "0.7.2")})</h2>
           <p style="color:var(--text-muted);line-height:1.5;margin-bottom:12px;">
             Splits automatically syncs the latest extension and registers Native Messaging for
             <strong>Brave, Microsoft Edge, Google Chrome, Opera, and Opera GX</strong>.
@@ -1045,7 +1084,7 @@ function renderModal() {
     `;
   } else if (state.modal === "updates") {
     const info = state.updateInfo;
-    const curVer = state.appInfo?.version ?? "0.7.1";
+    const curVer = state.appInfo?.version ?? "0.7.2";
     const cfg = state.config;
     const latest = info?.latestRelease;
     const prog = state.updateProgress;
@@ -1204,10 +1243,11 @@ function renderModal() {
         <div class="modal">
           <h2>About Splits</h2>
           <p style="margin-bottom:10px;line-height:1.5;">
-            <strong>Splits v${state.appInfo?.version ?? "0.7.1"}</strong> — High-Speed Open-Source Download Manager built in Rust.
+            <strong>Splits v${state.appInfo?.version ?? "0.7.2"}</strong> — High-Speed Open-Source Download Manager built in Rust.
           </p>
           <div class="code-box" style="margin-bottom:12px;line-height:1.6;">
             Registered Author: fakhrulhakimy<br/>
+            Contact / Bug Reports: ${CONTACT_EMAIL}<br/>
             License: MIT License (Open Source)<br/>
             Copyright © 2026 fakhrulhakimy<br/>
             Engine: splits-core (Rust + Tokio + Reqwest + Direct Positional I/O)
@@ -1215,6 +1255,13 @@ function renderModal() {
           <p style="color:var(--text-muted);font-size:12px;line-height:1.5;">
             Features dynamic work-stealing multi-segment downloading, bulk downloads, zero-merge disk writes, crash-safe SQLite resume, and Brave/Edge/Chrome/Opera Native Messaging capture.
           </p>
+          <div class="contact-box">
+            <div>
+              <div style="font-size:11.5px;font-weight:600;color:#fff;margin-bottom:2px;">Report a Bug or Send Feedback</div>
+              <a href="${BUG_MAILTO}">${CONTACT_EMAIL}</a>
+            </div>
+            <button type="button" class="btn btn-sm" id="btn-about-copy-email">Copy Email</button>
+          </div>
           <div class="modal-actions">
             <button class="btn btn-primary" id="modal-close">Close</button>
           </div>
@@ -1329,6 +1376,15 @@ function bindStaticEvents() {
     state.extHelperMsg = null;
     state.modal = "extension";
     renderModal();
+  });
+
+  const copyBugBtn = document.getElementById("btn-copy-bug-email");
+  copyBugBtn?.addEventListener("click", () => {
+    navigator.clipboard?.writeText(CONTACT_EMAIL).catch(() => {});
+    copyBugBtn.textContent = "Copied!";
+    setTimeout(() => {
+      copyBugBtn.textContent = "Copy";
+    }, 1800);
   });
 
   document.getElementById("btn-about")?.addEventListener("click", () => {
@@ -1882,6 +1938,18 @@ function bindModalEvents() {
     document.getElementById("prop-checksum")?.addEventListener("click", async () => {
       const sel = getSelectedTask();
       if (sel) await openChecksumModal(sel.filePath);
+    });
+  }
+
+  // About modal
+  if (state.modal === "about") {
+    const aboutCopyBtn = document.getElementById("btn-about-copy-email");
+    aboutCopyBtn?.addEventListener("click", () => {
+      navigator.clipboard?.writeText(CONTACT_EMAIL).catch(() => {});
+      aboutCopyBtn.textContent = "Copied!";
+      setTimeout(() => {
+        aboutCopyBtn.textContent = "Copy Email";
+      }, 1800);
     });
   }
 }
