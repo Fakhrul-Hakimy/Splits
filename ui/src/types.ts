@@ -127,6 +127,14 @@ export interface DetectedBrowser {
   id: string;
   name: string;
   extensionsUrl: string;
+  installed: boolean;
+}
+
+export interface OpenExtensionResult {
+  extDir: string;
+  extensionsUrl: string;
+  browserName: string;
+  launched: boolean;
 }
 
 export interface CaptureRequest {

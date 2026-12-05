@@ -10,6 +10,7 @@ import type {
   DetectedBrowser,
   DownloadTask,
   EngineEvent,
+  OpenExtensionResult,
   QuickFolders,
   UpdateCheckResult,
   UpdateProgress,
@@ -47,6 +48,7 @@ const state = {
   appInfo: null as AppInfo | null,
   quickFolders: null as QuickFolders | null,
   detectedBrowsers: [] as DetectedBrowser[],
+  selectedBrowserId: "chrome" as string,
   extHelperMsg: null as string | null,
   pendingCapture: null as CaptureRequest | null,
   pendingBulkCapture: null as BulkCaptureRequest | null,
@@ -344,7 +346,7 @@ function mountShell() {
           Total Speed: <strong id="stat-speed">—</strong>
         </div>
         <div>
-          Splits v<span id="stat-version">0.7.0</span> &nbsp;•&nbsp; Registered to <strong id="stat-author">fakhrulhakimy</strong> (MIT)
+          Splits v<span id="stat-version">0.7.1</span> &nbsp;•&nbsp; Registered to <strong id="stat-author">fakhrulhakimy</strong> (MIT)
         </div>
       </footer>
     </div>
@@ -548,7 +550,7 @@ function updateStatusBar() {
   const speedEl = document.getElementById("stat-speed");
   if (speedEl) speedEl.textContent = formatSpeed(totalSpeed);
   const verEl = document.getElementById("stat-version");
-  if (verEl) verEl.textContent = state.appInfo?.version ?? "0.7.0";
+  if (verEl) verEl.textContent = state.appInfo?.version ?? "0.7.1";
   const authorEl = document.getElementById("stat-author");
   if (authorEl) authorEl.textContent = state.appInfo?.author ?? "fakhrulhakimy";
 }
@@ -797,6 +799,19 @@ function renderModal() {
   } else if (state.modal === "bulk") {
     const defaultDir = state.bulkSaveDir || getPreferredSaveDir();
     const segs = state.pendingBulkCapture?.maxSegments ?? state.config?.defaultSegments ?? 16;
+    const curConcurrent = state.config?.maxConcurrentDownloads ?? 4;
+    const concOptions = [
+      { val: 1, label: "1 — Sequential (100% speed per file)" },
+      { val: 2, label: "2 — Parallel (2 files at once)" },
+      { val: 3, label: "3 — Parallel (3 files at once)" },
+      { val: 4, label: "4 — Parallel (4 files at once)" },
+      { val: 6, label: "6 — Parallel (6 files at once)" },
+      { val: 8, label: "8 — Parallel (8 files at once)" },
+    ];
+    if (!concOptions.some((o) => o.val === curConcurrent)) {
+      concOptions.push({ val: curConcurrent, label: `${curConcurrent} — Parallel (${curConcurrent} files at once)` });
+      concOptions.sort((a, b) => a.val - b.val);
+    }
 
     html = `
       <div class="modal-backdrop" id="modal-backdrop">
@@ -804,7 +819,7 @@ function renderModal() {
           <h2>Bulk Download</h2>
           <p style="color:var(--text-muted);font-size:12px;margin-bottom:12px;line-height:1.45;">
             Paste multiple URLs (one per line) or use a numbered range like <code>https://site.com/archive.part[01-05].rar</code>.
-            All files will download to the same folder with automatic queue management.
+            Each file uses multi-segment acceleration — pick <strong>1 (Sequential)</strong> for full speed on one file at a time, or <strong>Parallel</strong> to download several simultaneously.
           </p>
           <div class="form-row">
             <div class="bulk-label-row">
@@ -828,16 +843,27 @@ function renderModal() {
             </div>
             ${renderQuickFolderPills(defaultDir)}
           </div>
-          <div class="form-grid" style="align-items:center;">
-            <div class="form-row" style="margin-bottom:0;">
+          <div class="form-grid">
+            <div class="form-row">
               <label>Max Streams per File (1–32)</label>
               <input id="bulk-segments" type="number" min="1" max="32" value="${segs}" />
             </div>
-            <label class="checkbox-row" style="margin-top:16px;margin-bottom:0;">
-              <input id="bulk-start-now" type="checkbox" ${state.bulkStartImmediately ? "checked" : ""} />
-              Start downloads immediately
-            </label>
+            <div class="form-row">
+              <label>Concurrent Downloads</label>
+              <select id="bulk-concurrent">
+                ${concOptions
+                  .map(
+                    (o) =>
+                      `<option value="${o.val}" ${o.val === curConcurrent ? "selected" : ""}>${escapeHtml(o.label)}</option>`
+                  )
+                  .join("")}
+              </select>
+            </div>
           </div>
+          <label class="checkbox-row" style="margin-bottom:0;">
+            <input id="bulk-start-now" type="checkbox" ${state.bulkStartImmediately ? "checked" : ""} />
+            Start downloads immediately
+          </label>
           <div class="modal-actions">
             <button class="btn" id="modal-close">Cancel</button>
             <button class="btn btn-primary" id="modal-bulk-submit">Start Downloads</button>
@@ -915,40 +941,62 @@ function renderModal() {
       </div>
     `;
   } else if (state.modal === "extension") {
-    const browserBtns =
+    const browsers: DetectedBrowser[] =
       state.detectedBrowsers.length > 0
         ? state.detectedBrowsers
-            .map(
-              (b) =>
-                `<button class="btn btn-primary btn-install-browser" data-browser="${escapeHtml(b.id)}">Open ${escapeHtml(b.name)} Extensions</button>`
-            )
-            .join("")
-        : "";
+        : [
+            { id: "brave", name: "Brave", extensionsUrl: "brave://extensions", installed: false },
+            { id: "edge", name: "Microsoft Edge", extensionsUrl: "edge://extensions", installed: false },
+            { id: "chrome", name: "Google Chrome", extensionsUrl: "chrome://extensions", installed: false },
+            { id: "opera", name: "Opera", extensionsUrl: "opera://extensions", installed: false },
+            { id: "opera_gx", name: "Opera GX", extensionsUrl: "opera://extensions", installed: false },
+          ];
+    const activeBrowser =
+      browsers.find((b) => b.id === state.selectedBrowserId) ||
+      browsers.find((b) => b.installed) ||
+      browsers[0];
+    state.selectedBrowserId = activeBrowser.id;
+
+    const browserOptions = browsers
+      .map(
+        (b) =>
+          `<option value="${escapeHtml(b.id)}" ${b.id === activeBrowser.id ? "selected" : ""}>${escapeHtml(b.name)}${b.installed ? " (Detected)" : ""}</option>`
+      )
+      .join("");
+
     html = `
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="modal modal-wide">
-          <h2>Brave / Edge / Chrome / Opera Extension (v${escapeHtml(state.appInfo?.extensionVersion ?? "0.7.0")})</h2>
+          <h2>Browser Extension Setup (v${escapeHtml(state.appInfo?.extensionVersion ?? "0.7.1")})</h2>
           <p style="color:var(--text-muted);line-height:1.5;margin-bottom:12px;">
-            Splits automatically syncs the latest extension to the folder below on every install and app update, and registers Native Messaging for Brave, Edge, Chrome, Opera, and Opera GX.
-            Load it <strong>once</strong> in your browser and future updates will apply automatically!
+            Splits automatically syncs the latest extension and registers Native Messaging for
+            <strong>Brave, Microsoft Edge, Google Chrome, Opera, and Opera GX</strong>.
+            Select your browser below and click <strong>Open Extension Setup</strong>.
           </p>
+          <div class="form-row">
+            <label>Choose Your Browser</label>
+            <div class="input-with-btn">
+              <select id="ext-browser-select">${browserOptions}</select>
+              <button type="button" class="btn btn-primary" id="btn-open-browser-setup">Open Extension Setup</button>
+            </div>
+          </div>
           <div class="form-row">
             <label>Auto-Synced Extension Folder</label>
             <div class="code-box">${escapeHtml(state.appInfo?.extensionDir ?? "extension")}</div>
+            <div class="toolbar-group" style="margin-top:8px;flex-wrap:wrap;">
+              <button type="button" class="btn" id="btn-copy-ext-url">Copy ${escapeHtml(activeBrowser.extensionsUrl)}</button>
+              <button type="button" class="btn" id="btn-copy-ext-dir">Copy Folder Path</button>
+            </div>
           </div>
           ${
-            browserBtns
-              ? `<div class="toolbar-group" style="flex-wrap:wrap;margin:10px 0;">${browserBtns}</div>`
-              : ""
-          }
-          ${
             state.extHelperMsg
-              ? `<div style="font-size:12px;color:#4ade80;margin-bottom:8px;">${escapeHtml(state.extHelperMsg)}</div>`
+              ? `<div style="font-size:12px;color:#4ade80;margin-bottom:8px;line-height:1.45;">${escapeHtml(state.extHelperMsg)}</div>`
               : ""
           }
           <ol style="padding-left:18px;color:var(--text-muted);line-height:1.7;font-size:12.5px;">
-            <li>Click your browser button above (or open <code>opera://extensions</code> / <code>brave://extensions</code> / <code>edge://extensions</code> / <code>chrome://extensions</code>)</li>
-            <li>Turn on <strong>Developer mode</strong> → click <strong>Load unpacked</strong> → paste the copied path (<code>Ctrl+V</code>)</li>
+            <li>Click <strong>Open Extension Setup</strong> (opens a guided setup tab in ${escapeHtml(activeBrowser.name)} and copies <code>${escapeHtml(activeBrowser.extensionsUrl)}</code>)</li>
+            <li>In ${escapeHtml(activeBrowser.name)}, press <code>Ctrl+L</code> → <code>Ctrl+V</code> → <code>Enter</code> to open Extensions</li>
+            <li>Turn on <strong>Developer mode</strong> → click <strong>Load unpacked</strong> → paste the extension folder path (<code>Ctrl+V</code>)</li>
           </ol>
           <div class="modal-actions">
             <button class="btn" id="btn-open-ext-dir">Open Extension Folder</button>
@@ -997,7 +1045,7 @@ function renderModal() {
     `;
   } else if (state.modal === "updates") {
     const info = state.updateInfo;
-    const curVer = state.appInfo?.version ?? "0.7.0";
+    const curVer = state.appInfo?.version ?? "0.7.1";
     const cfg = state.config;
     const latest = info?.latestRelease;
     const prog = state.updateProgress;
@@ -1156,7 +1204,7 @@ function renderModal() {
         <div class="modal">
           <h2>About Splits</h2>
           <p style="margin-bottom:10px;line-height:1.5;">
-            <strong>Splits v${state.appInfo?.version ?? "0.7.0"}</strong> — High-Speed Open-Source Download Manager built in Rust.
+            <strong>Splits v${state.appInfo?.version ?? "0.7.1"}</strong> — High-Speed Open-Source Download Manager built in Rust.
           </p>
           <div class="code-box" style="margin-bottom:12px;line-height:1.6;">
             Registered Author: fakhrulhakimy<br/>
@@ -1274,6 +1322,11 @@ function bindStaticEvents() {
 
   document.getElementById("btn-extension")?.addEventListener("click", async () => {
     state.detectedBrowsers = await invoke<DetectedBrowser[]>("detect_browsers");
+    if (!state.detectedBrowsers.some((b) => b.id === state.selectedBrowserId)) {
+      const firstInstalled = state.detectedBrowsers.find((b) => b.installed);
+      state.selectedBrowserId = firstInstalled?.id || state.detectedBrowsers[0]?.id || "chrome";
+    }
+    state.extHelperMsg = null;
     state.modal = "extension";
     renderModal();
   });
@@ -1586,6 +1639,10 @@ function bindModalEvents() {
       const saveDir = (document.getElementById("bulk-savedir") as HTMLInputElement).value.trim();
       const segments =
         parseInt((document.getElementById("bulk-segments") as HTMLInputElement).value, 10) || 16;
+      const concurrent =
+        parseInt((document.getElementById("bulk-concurrent") as HTMLSelectElement).value, 10) ||
+        state.config?.maxConcurrentDownloads ||
+        4;
       const startImmediately = (document.getElementById("bulk-start-now") as HTMLInputElement)
         .checked;
       const cap = state.pendingBulkCapture;
@@ -1594,6 +1651,11 @@ function bindModalEvents() {
       updateBulkLiveSummary();
 
       try {
+        if (state.config && state.config.maxConcurrentDownloads !== concurrent) {
+          state.config = await invoke<AppConfig>("update_settings", {
+            config: { ...state.config, maxConcurrentDownloads: concurrent },
+          });
+        }
         const requests: CaptureRequest[] = parsed.urls.map((url) => ({
           url,
           filename: null,
@@ -1679,23 +1741,52 @@ function bindModalEvents() {
 
   // Extension modal
   if (state.modal === "extension") {
+    const browserSelect = document.getElementById("ext-browser-select") as HTMLSelectElement | null;
+    browserSelect?.addEventListener("change", () => {
+      state.selectedBrowserId = browserSelect.value || "chrome";
+      state.extHelperMsg = null;
+      renderModal();
+    });
+
     document.getElementById("btn-open-ext-dir")?.addEventListener("click", () => {
       invoke("open_extension_folder");
     });
 
-    document.querySelectorAll<HTMLElement>(".btn-install-browser").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const browserId = btn.dataset.browser || "chrome";
-        try {
-          const extPath = await invoke<string>("open_browser_extensions_page", { browserId });
-          navigator.clipboard?.writeText(extPath).catch(() => {});
-          state.extHelperMsg = `Opened extensions page & copied "${extPath}" to clipboard — just click Load unpacked and press Ctrl+V!`;
-          renderModal();
-        } catch (err) {
-          state.extHelperMsg = `Could not launch browser: ${err}`;
-          renderModal();
+    document.getElementById("btn-copy-ext-url")?.addEventListener("click", () => {
+      const b = state.detectedBrowsers.find((x) => x.id === state.selectedBrowserId);
+      const url = b?.extensionsUrl || "chrome://extensions";
+      navigator.clipboard?.writeText(url).catch(() => {});
+      state.extHelperMsg = `Copied "${url}" to clipboard — paste it into your browser address bar (Ctrl+L, Ctrl+V, Enter)!`;
+      renderModal();
+    });
+
+    document.getElementById("btn-copy-ext-dir")?.addEventListener("click", () => {
+      const extDir = state.appInfo?.extensionDir || "";
+      if (extDir) {
+        navigator.clipboard?.writeText(extDir).catch(() => {});
+        state.extHelperMsg = `Copied "${extDir}" to clipboard — click Load unpacked and press Ctrl+V!`;
+        renderModal();
+      }
+    });
+
+    document.getElementById("btn-open-browser-setup")?.addEventListener("click", async () => {
+      const browserId = browserSelect?.value || state.selectedBrowserId || "chrome";
+      state.selectedBrowserId = browserId;
+      try {
+        const res = await invoke<OpenExtensionResult>("open_browser_extensions_page", {
+          browserId,
+        });
+        navigator.clipboard?.writeText(res.extensionsUrl).catch(() => {});
+        if (res.launched) {
+          state.extHelperMsg = `Opened setup guide in ${res.browserName} & copied "${res.extensionsUrl}" — press Ctrl+L, Ctrl+V, Enter in ${res.browserName} to jump straight to Extensions!`;
+        } else {
+          state.extHelperMsg = `${res.browserName} wasn't found in a standard install folder. Copied "${res.extensionsUrl}" to clipboard — open ${res.browserName}, paste it in the address bar, then load the folder above.`;
         }
-      });
+        renderModal();
+      } catch (err) {
+        state.extHelperMsg = `Could not launch browser: ${err}`;
+        renderModal();
+      }
     });
   }
 
@@ -1899,6 +1990,8 @@ async function bootstrap() {
   state.config = await invoke<AppConfig>("get_settings");
   state.quickFolders = await invoke<QuickFolders>("get_quick_folders");
   state.detectedBrowsers = await invoke<DetectedBrowser[]>("detect_browsers");
+  const firstDetected = state.detectedBrowsers.find((b) => b.installed);
+  state.selectedBrowserId = firstDetected?.id || state.detectedBrowsers[0]?.id || "chrome";
   state.tasks = await invoke<DownloadTask[]>("list_downloads");
   if (!state.selectedId && state.tasks.length > 0) {
     state.selectedId = state.tasks[0].id;

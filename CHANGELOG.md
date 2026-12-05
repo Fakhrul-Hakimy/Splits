@@ -2,6 +2,12 @@
 
 All notable changes to **Splits** will be documented in this file.
 
+## [0.7.1] - 2026-12-05
+### Improved & Fixed
+- **Unified Browser Extension Selector (Brave, Edge, Chrome, Opera & Opera GX)**: Replaced multiple per-browser buttons with a clean **Choose Your Browser** dropdown (always listing Brave, Microsoft Edge, Google Chrome, Opera, and Opera GX, plus Windows Registry `App Paths` detection) paired with a single **Open Extension Setup** button and 1-click copy buttons for both the extensions URL and extension folder path.
+- **Fixed Edge / Chrome Opening a Blank New Tab**: Chromium browsers block external apps from opening internal `edge://extensions` / `chrome://extensions` / `opera://extensions` URLs via command-line arguments. Clicking **Open Extension Setup** now opens Splits' local interactive setup page (`http://127.0.0.1:<port>/setup`) directly inside the selected browser with 1-click Copy buttons for the extensions URL and extension folder path.
+- **Bulk Download Concurrency Control**: Added a **Concurrent Downloads** selector inside the Bulk Download modal (from **1 — Sequential** for 100% speed on one file at a time up to **8 — Parallel**) and made concurrency updates take effect immediately without restarting Splits.
+
 ## [0.7.0] - 2026-12-05
 ### Added
 - **Bulk Download Mode**: Queue multiple downloads at once via **+ Bulk Download** — paste URL lists, import `.txt` files, expand numbered multi-part ranges (e.g. `archive.part[01-10].rar`), or grab all downloadable / highlighted links directly from a browser tab via the Splits extension popup or right-click menu.

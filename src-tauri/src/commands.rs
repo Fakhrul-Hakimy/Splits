@@ -296,6 +296,54 @@ pub struct DetectedBrowser {
     pub id: &'static str,
     pub name: &'static str,
     pub extensions_url: &'static str,
+    pub installed: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenExtensionResult {
+    pub ext_dir: String,
+    pub extensions_url: &'static str,
+    pub browser_name: &'static str,
+    pub launched: bool,
+}
+
+#[cfg(windows)]
+fn find_exe_from_registry(exe_name: &str) -> Option<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    for hive in ["HKCU", "HKLM"] {
+        let key = format!(r"{hive}\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}");
+        let Ok(out) = std::process::Command::new("reg")
+            .args(["query", &key, "/ve"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        else {
+            continue;
+        };
+        if !out.status.success() {
+            continue;
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        for line in stdout.lines() {
+            if let Some((_, rhs)) = line.split_once("REG_SZ") {
+                let candidate = rhs.trim().trim_matches('"');
+                if !candidate.is_empty() {
+                    let p = PathBuf::from(candidate);
+                    if p.exists() {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+fn find_exe_from_registry(_exe_name: &str) -> Option<PathBuf> {
+    None
 }
 
 fn find_browser_exe(id: &str) -> Option<PathBuf> {
@@ -320,6 +368,7 @@ fn find_browser_exe(id: &str) -> Option<PathBuf> {
         "opera" => vec![
             PathBuf::from(&local).join(r"Programs\Opera\opera.exe"),
             PathBuf::from(&local).join(r"Programs\Opera\launcher.exe"),
+            PathBuf::from(&local).join(r"Programs\Opera Air\opera.exe"),
             PathBuf::from(&pf).join(r"Opera\opera.exe"),
             PathBuf::from(&pf).join(r"Opera\launcher.exe"),
             PathBuf::from(&pf86).join(r"Opera\opera.exe"),
@@ -335,7 +384,17 @@ fn find_browser_exe(id: &str) -> Option<PathBuf> {
         ],
         _ => vec![],
     };
-    candidates.into_iter().find(|p| p.exists())
+    if let Some(found) = candidates.into_iter().find(|p| p.exists()) {
+        return Some(found);
+    }
+    match id {
+        "brave" => find_exe_from_registry("brave.exe"),
+        "edge" => find_exe_from_registry("msedge.exe"),
+        "chrome" => find_exe_from_registry("chrome.exe"),
+        "opera" => find_exe_from_registry("opera.exe"),
+        "opera_gx" => find_exe_from_registry("opera_gx.exe"),
+        _ => None,
+    }
 }
 
 #[cfg(windows)]
@@ -399,63 +458,75 @@ pub fn ensure_native_messaging_hosts() {}
 
 #[tauri::command]
 pub fn detect_browsers() -> Vec<DetectedBrowser> {
-    let mut found = Vec::new();
-    if find_browser_exe("brave").is_some() {
-        found.push(DetectedBrowser {
+    vec![
+        DetectedBrowser {
             id: "brave",
             name: "Brave",
             extensions_url: "brave://extensions",
-        });
-    }
-    if find_browser_exe("edge").is_some() {
-        found.push(DetectedBrowser {
+            installed: find_browser_exe("brave").is_some(),
+        },
+        DetectedBrowser {
             id: "edge",
             name: "Microsoft Edge",
             extensions_url: "edge://extensions",
-        });
-    }
-    if find_browser_exe("chrome").is_some() {
-        found.push(DetectedBrowser {
+            installed: find_browser_exe("edge").is_some(),
+        },
+        DetectedBrowser {
             id: "chrome",
             name: "Google Chrome",
             extensions_url: "chrome://extensions",
-        });
-    }
-    if find_browser_exe("opera").is_some() {
-        found.push(DetectedBrowser {
+            installed: find_browser_exe("chrome").is_some(),
+        },
+        DetectedBrowser {
             id: "opera",
             name: "Opera",
             extensions_url: "opera://extensions",
-        });
-    }
-    if find_browser_exe("opera_gx").is_some() {
-        found.push(DetectedBrowser {
+            installed: find_browser_exe("opera").is_some(),
+        },
+        DetectedBrowser {
             id: "opera_gx",
             name: "Opera GX",
             extensions_url: "opera://extensions",
-        });
-    }
-    found
+            installed: find_browser_exe("opera_gx").is_some(),
+        },
+    ]
 }
 
 #[tauri::command]
-pub fn open_browser_extensions_page(app: AppHandle, browser_id: String) -> Result<String, String> {
+pub fn open_browser_extensions_page(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    browser_id: String,
+) -> Result<OpenExtensionResult, String> {
     ensure_native_messaging_hosts();
     let ext_dir = resolve_extension_dir(&app);
     let ext_str = ext_dir.to_string_lossy().to_string();
-    let url = match browser_id.as_str() {
-        "brave" => "brave://extensions",
-        "edge" => "edge://extensions",
-        "opera" | "opera_gx" => "opera://extensions",
-        _ => "chrome://extensions",
+    let (browser_name, extensions_url) = match browser_id.as_str() {
+        "brave" => ("Brave", "brave://extensions"),
+        "edge" => ("Microsoft Edge", "edge://extensions"),
+        "opera" => ("Opera", "opera://extensions"),
+        "opera_gx" => ("Opera GX", "opera://extensions"),
+        _ => ("Google Chrome", "chrome://extensions"),
     };
-    if let Some(exe) = find_browser_exe(&browser_id) {
+    // Chromium browsers block external apps from opening internal chrome:// / edge:// / opera://
+    // URLs via command-line arguments (opening a blank New Tab instead). Open Splits' local
+    // interactive setup page inside the chosen browser so the user gets 1-click Copy buttons!
+    let setup_url = format!("http://127.0.0.1:{}/setup?browser={}", state.ipc_port, browser_id);
+    let launched = if let Some(exe) = find_browser_exe(&browser_id) {
         std::process::Command::new(exe)
-            .arg(url)
+            .arg(&setup_url)
             .spawn()
             .map_err(|e| e.to_string())?;
-    }
-    Ok(ext_str)
+        true
+    } else {
+        false
+    };
+    Ok(OpenExtensionResult {
+        ext_dir: ext_str,
+        extensions_url,
+        browser_name,
+        launched,
+    })
 }
 
 #[tauri::command]

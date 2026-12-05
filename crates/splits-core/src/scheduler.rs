@@ -33,7 +33,7 @@ pub struct DownloadEngine {
     tasks: RwLock<HashMap<String, DownloadTask>>,
     active_runs: RwLock<HashMap<String, ActiveRun>>,
     rate_limiter: Arc<RateLimiter>,
-    concurrency: Arc<Semaphore>,
+    concurrency: RwLock<Arc<Semaphore>>,
     events_tx: broadcast::Sender<EngineEvent>,
 }
 
@@ -62,7 +62,7 @@ impl DownloadEngine {
 
         let (events_tx, _) = broadcast::channel(512);
         let rate_limiter = Arc::new(RateLimiter::new(config.global_speed_limit_bps));
-        let concurrency = Arc::new(Semaphore::new(config.max_concurrent_downloads));
+        let concurrency = RwLock::new(Arc::new(Semaphore::new(config.max_concurrent_downloads)));
 
         Ok(Arc::new(Self {
             data_dir,
@@ -88,8 +88,13 @@ impl DownloadEngine {
     pub fn update_config(&self, mut new_cfg: AppConfig) -> Result<AppConfig> {
         new_cfg.default_segments = new_cfg.default_segments.clamp(1, 32);
         new_cfg.max_concurrent_downloads = new_cfg.max_concurrent_downloads.clamp(1, 16);
+        let prev_max = self.config.read().unwrap().max_concurrent_downloads;
         new_cfg.save(&self.data_dir)?;
         self.rate_limiter.set_limit(new_cfg.global_speed_limit_bps);
+        if new_cfg.max_concurrent_downloads != prev_max {
+            *self.concurrency.write().unwrap() =
+                Arc::new(Semaphore::new(new_cfg.max_concurrent_downloads));
+        }
         *self.config.write().unwrap() = new_cfg.clone();
         Ok(new_cfg)
     }
@@ -424,9 +429,10 @@ impl DownloadEngine {
     }
 
     async fn execute_task(&self, id: &str, run_id: u64, cancel: CancellationToken) -> Result<()> {
+        let sem = Arc::clone(&self.concurrency.read().unwrap());
         let _permit = tokio::select! {
             _ = cancel.cancelled() => return Err(EngineError::Cancelled),
-            p = self.concurrency.acquire() => p.map_err(|e| EngineError::Other(e.to_string()))?,
+            p = sem.acquire_owned() => p.map_err(|e| EngineError::Other(e.to_string()))?,
         };
 
         if cancel.is_cancelled() || self.has_newer_run(id, run_id) {

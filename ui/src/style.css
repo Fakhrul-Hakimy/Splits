@@ -430,7 +430,8 @@ body,
 
 .form-row input[type="text"],
 .form-row input[type="number"],
-.form-row textarea {
+.form-row textarea,
+.form-row select {
   width: 100%;
   padding: 8px 10px;
   border-radius: 6px;
@@ -443,8 +444,13 @@ body,
 }
 
 .form-row input:focus,
-.form-row textarea:focus {
+.form-row textarea:focus,
+.form-row select:focus {
   border-color: var(--accent);
+}
+
+.input-with-btn select {
+  flex: 1;
 }
 
 .form-grid {

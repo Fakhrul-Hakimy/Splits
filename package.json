@@ -1,7 +1,7 @@
 {
   "name": "splits",
   "private": true,
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Splits — High-speed open-source multi-segment download manager built in Rust",
   "author": "fakhrulhakimy",
   "license": "MIT",
