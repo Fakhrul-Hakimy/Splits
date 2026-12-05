@@ -464,12 +464,45 @@ impl DownloadEngine {
             &task.headers,
         );
 
+        // Fast path: known HLS (.m3u8) stream -> download all segments concurrently & remux to full MP4
+        if crate::hls::is_hls_task(
+            &task.url,
+            task.final_url.as_deref(),
+            task.mime_type.as_deref(),
+            &task.headers,
+        ) {
+            return self
+                .execute_hls_task(id, run_id, task, headers, cancel)
+                .await;
+        }
+
         // 2. Probe if we don't have metadata yet (or if URL was refreshed)
         if task.total_bytes.is_none() || task.final_url.is_none() {
             let probe = tokio::select! {
                 _ = cancel.cancelled() => return Err(EngineError::Cancelled),
                 p = probe_url(&self.client, &task.url, &headers, Some(task.filename.as_str()).filter(|f| *f != "download.bin")) => p?,
             };
+
+            // Detect disguised HLS playlists (#EXTM3U content or redirected .m3u8/mpegurl) so we never
+            // accidentally save an 814-byte playlist text file instead of the full source video!
+            if probe.is_hls_manifest
+                || crate::hls::is_hls_task(
+                    &task.url,
+                    Some(&probe.final_url),
+                    probe.mime_type.as_deref(),
+                    &task.headers,
+                )
+            {
+                task.final_url = Some(probe.final_url);
+                task.mime_type = probe.mime_type;
+                task.total_bytes = None;
+                if task.downloaded_bytes == 0 && !probe.filename.is_empty() {
+                    task.filename = probe.filename;
+                }
+                return self
+                    .execute_hls_task(id, run_id, task, headers, cancel)
+                    .await;
+            }
 
             let cfg = self.get_config();
             let category = FileCategory::from_filename(&probe.filename);
@@ -518,7 +551,6 @@ impl DownloadEngine {
 
         // 4. Run download while emitting ~5 Hz telemetry updates and periodic SQLite flushes
         let run_url = task.final_url.clone().unwrap_or_else(|| task.url.clone());
-        let is_hls = crate::hls::is_hls_url_or_mime(&run_url, task.mime_type.as_deref());
         let dl_file = file.clone();
         let dl_client = self.client.clone();
         let dl_progress = Arc::clone(&progress);
@@ -532,44 +564,25 @@ impl DownloadEngine {
         let dl_segments = task.segments.clone();
 
         let download_fut = async move {
-            if is_hls {
-                match crate::hls::download_hls_playlist(
-                    dl_client,
-                    &run_url,
-                    headers,
-                    dl_file,
-                    dl_max_segments,
-                    dl_progress,
-                    dl_limiter,
-                    dl_cancel,
-                )
-                .await
-                {
-                    Ok(_) => Ok(RunOutcome::Completed),
-                    Err(EngineError::Cancelled) => Ok(RunOutcome::Paused),
-                    Err(e) => Err(e),
-                }
-            } else {
-                let run_cfg = SegmentRunConfig {
-                    url: run_url,
-                    headers,
-                    total_bytes: dl_total_bytes,
-                    supports_range: dl_supports_range,
-                    max_segments: dl_max_segments,
-                    etag: dl_etag,
-                    last_modified: dl_last_modified,
-                    initial_segments: dl_segments,
-                };
-                run_download(
-                    dl_client,
-                    dl_file,
-                    run_cfg,
-                    dl_progress,
-                    dl_limiter,
-                    dl_cancel,
-                )
-                .await
-            }
+            let run_cfg = SegmentRunConfig {
+                url: run_url,
+                headers,
+                total_bytes: dl_total_bytes,
+                supports_range: dl_supports_range,
+                max_segments: dl_max_segments,
+                etag: dl_etag,
+                last_modified: dl_last_modified,
+                initial_segments: dl_segments,
+            };
+            run_download(
+                dl_client,
+                dl_file,
+                run_cfg,
+                dl_progress,
+                dl_limiter,
+                dl_cancel,
+            )
+            .await
         };
         tokio::pin!(download_fut);
 
@@ -681,6 +694,177 @@ impl DownloadEngine {
                     self.db.upsert_task(t)?;
                     let _ = self.events_tx.send(EngineEvent::TaskCompleted { task: t.clone() });
                     let _ = self.events_tx.send(EngineEvent::TaskUpdated { task: t.clone() });
+                }
+                Ok(())
+            }
+        }
+    }
+
+    async fn execute_hls_task(
+        &self,
+        id: &str,
+        run_id: u64,
+        mut task: DownloadTask,
+        headers: reqwest::header::HeaderMap,
+        cancel: CancellationToken,
+    ) -> Result<()> {
+        if cancel.is_cancelled() || self.has_newer_run(id, run_id) {
+            return Err(EngineError::Cancelled);
+        }
+
+        let cfg = self.get_config();
+        let mp4_name = crate::hls::ensure_mp4_filename(&task.filename);
+        let save_dir = if task.save_dir == cfg.download_dir && cfg.categorize_by_type {
+            cfg.download_dir.join(FileCategory::Videos.subfolder_name())
+        } else {
+            task.save_dir.clone()
+        };
+
+        task.filename = mp4_name;
+        task.category = FileCategory::Videos;
+        task.save_dir = save_dir.clone();
+        task.file_path = unique_path(&save_dir.join(&task.filename));
+        task.total_bytes = None;
+        task.downloaded_bytes = 0;
+        task.status = DownloadStatus::Downloading;
+        {
+            self.tasks
+                .write()
+                .unwrap()
+                .insert(id.to_string(), task.clone());
+            self.db.upsert_task(&task)?;
+            let _ = self
+                .events_tx
+                .send(EngineEvent::TaskUpdated { task: task.clone() });
+        }
+
+        let run_url = task.final_url.clone().unwrap_or_else(|| task.url.clone());
+        let desired_path = task.file_path.clone();
+        let progress = Arc::new(LiveProgress::new(0, vec![]));
+
+        let hls_fut = crate::hls::download_hls_to_mp4(
+            self.client.clone(),
+            &run_url,
+            headers,
+            &desired_path,
+            task.max_segments,
+            Arc::clone(&progress),
+            Arc::clone(&self.rate_limiter),
+            cancel.clone(),
+            |estimated_total| {
+                let mut tasks = self.tasks.write().unwrap();
+                if let Some(t) = tasks.get_mut(id) {
+                    if estimated_total > 0 {
+                        t.total_bytes = Some(estimated_total);
+                    }
+                }
+            },
+        );
+        tokio::pin!(hls_fut);
+
+        let mut interval = tokio::time::interval(Duration::from_millis(200));
+        let mut last_tick = Instant::now();
+        let mut last_bytes: u64 = 0;
+        let mut smoothed_speed: f64 = 0.0;
+
+        let hls_result = loop {
+            tokio::select! {
+                res = &mut hls_fut => break res,
+                _ = interval.tick() => {
+                    if cancel.is_cancelled() || self.has_newer_run(id, run_id) {
+                        continue;
+                    }
+                    let now = Instant::now();
+                    let dt = now.duration_since(last_tick).as_secs_f64().max(0.05);
+                    let (dl, active, segs) = progress.snapshot();
+                    let delta = dl.saturating_sub(last_bytes);
+                    let inst = delta as f64 / dt;
+                    smoothed_speed = if smoothed_speed == 0.0 {
+                        inst
+                    } else {
+                        smoothed_speed * 0.65 + inst * 0.35
+                    };
+                    let speed_bps = smoothed_speed as u64;
+                    last_tick = now;
+                    last_bytes = dl;
+
+                    let updated = {
+                        let mut tasks = self.tasks.write().unwrap();
+                        if let Some(t) = tasks.get_mut(id) {
+                            t.downloaded_bytes = dl;
+                            t.speed_bps = speed_bps;
+                            t.active_connections = active;
+                            t.segments = segs;
+                            t.eta_seconds = t.total_bytes.and_then(|tot| {
+                                if speed_bps > 0 && tot > dl {
+                                    Some((tot - dl) / speed_bps)
+                                } else {
+                                    None
+                                }
+                            });
+                            Some(t.clone())
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(t) = updated {
+                        let _ = self.events_tx.send(EngineEvent::TaskUpdated { task: t });
+                    }
+                }
+            }
+        };
+
+        match hls_result {
+            Err(EngineError::Cancelled) => {
+                if self.has_newer_run(id, run_id) {
+                    return Ok(());
+                }
+                let mut tasks = self.tasks.write().unwrap();
+                if let Some(t) = tasks.get_mut(id) {
+                    t.status = DownloadStatus::Paused;
+                    t.speed_bps = 0;
+                    t.eta_seconds = None;
+                    t.active_connections = 0;
+                    for seg in &mut t.segments {
+                        seg.active = false;
+                    }
+                    let _ = self.db.upsert_task(t);
+                    let _ = self
+                        .events_tx
+                        .send(EngineEvent::TaskUpdated { task: t.clone() });
+                }
+                Ok(())
+            }
+            Err(e) => Err(e),
+            Ok(done) => {
+                let final_filename = done
+                    .final_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&task.filename)
+                    .to_string();
+                let mut tasks = self.tasks.write().unwrap();
+                if let Some(t) = tasks.get_mut(id) {
+                    t.file_path = done.final_path;
+                    t.filename = final_filename;
+                    t.total_bytes = Some(done.total_bytes);
+                    t.downloaded_bytes = done.total_bytes;
+                    t.speed_bps = 0;
+                    t.eta_seconds = Some(0);
+                    t.active_connections = 0;
+                    for seg in &mut t.segments {
+                        seg.active = false;
+                        seg.finished = true;
+                    }
+                    t.status = DownloadStatus::Completed;
+                    t.completed_at = Some(Utc::now());
+                    self.db.upsert_task(t)?;
+                    let _ = self
+                        .events_tx
+                        .send(EngineEvent::TaskCompleted { task: t.clone() });
+                    let _ = self
+                        .events_tx
+                        .send(EngineEvent::TaskUpdated { task: t.clone() });
                 }
                 Ok(())
             }

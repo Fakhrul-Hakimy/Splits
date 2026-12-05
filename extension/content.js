@@ -241,7 +241,8 @@
             label: s.label,
             title: s.title || document.title,
             pageUrl: location.href,
-            videoQuality: s.videoQuality || null
+            videoQuality: s.videoQuality || null,
+            isHls: Boolean(s.isHls)
           },
           (resp) => {
             if (toast) {

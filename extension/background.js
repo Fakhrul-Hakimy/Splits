@@ -18,9 +18,9 @@ const DEFAULT_SETTINGS = {
   excludedDomains: []
 };
 
-// Short-lived cache of request headers captured before Chromium hands off to downloads API
+// Cache of request headers captured before Chromium hands off to downloads API or media sniffer
 const headerCache = new Map();
-const HEADER_TTL_MS = 30_000;
+const HEADER_TTL_MS = 5 * 60_000; // 5 minutes so video downloads clicked later keep exact iframe Referer/Origin
 
 // Per-tab detected video/audio streams: Map<tabId, Map<dedupKey, MediaEntry>>
 const tabMedia = new Map();
@@ -95,27 +95,33 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   }
 });
 
-// Pre-capture outgoing request headers (Referer, Authorization, User-Agent)
+// Pre-capture outgoing request headers (Referer, Origin, Authorization, User-Agent)
 const onBeforeSendHeadersListener = (details) => {
   if (!details.url.startsWith("http")) return;
   const headers = {};
   let referer = null;
+  let origin = null;
   let userAgent = null;
   for (const h of details.requestHeaders || []) {
     const lower = h.name.toLowerCase();
     if (lower === "referer") referer = h.value;
+    else if (lower === "origin") origin = h.value;
     else if (lower === "user-agent") userAgent = h.value;
     else if (lower === "authorization" || lower === "accept") {
       headers[h.name] = h.value;
     }
   }
+  if (origin) {
+    headers["Origin"] = origin;
+  }
   headerCache.set(details.url, {
     ts: Date.now(),
     referer,
+    origin,
     userAgent,
     headers
   });
-  if (headerCache.size > 500) pruneHeaderCache();
+  if (headerCache.size > 1200) pruneHeaderCache();
 };
 
 try {
@@ -232,19 +238,25 @@ chrome.webRequest.onHeadersReceived.addListener(
     // 2. HLS (.m3u8) playlist detection
     else if (
       url.toLowerCase().includes(".m3u8") ||
+      url.toLowerCase().includes("/m3u8") ||
       contentType.includes("mpegurl") ||
       contentType.includes("m3u8")
     ) {
+      const reqMeta = headerCache.get(url) || {};
       entry = {
         key: `hls-${url.split("?")[0]}`,
         url,
-        label: "HLS Video Stream (.m3u8)",
-        ext: "ts",
+        label: "HLS Video Stream (Full MP4)",
+        ext: "mp4",
         kind: "video",
         quality: 1080,
         size: 0,
         mime: contentType || "application/vnd.apple.mpegurl",
-        isHls: true
+        isHls: true,
+        referer: reqMeta.referer || null,
+        origin: reqMeta.origin || null,
+        userAgent: reqMeta.userAgent || null,
+        headers: reqMeta.headers || {}
       };
     }
     // 3. Direct MP4 / WebM / MKV / Audio streams (>= 100 KB)
@@ -254,6 +266,7 @@ chrome.webRequest.onHeadersReceived.addListener(
       !url.includes(".ts?") &&
       (contentLength === 0 || contentLength >= 100 * 1024)
     ) {
+      const reqMeta = headerCache.get(url) || {};
       const ext = contentType.includes("webm")
         ? "webm"
         : contentType.includes("mpeg")
@@ -273,7 +286,11 @@ chrome.webRequest.onHeadersReceived.addListener(
         quality: kind === "video" ? 720 : 128,
         size: contentLength,
         mime: contentType,
-        isHls: false
+        isHls: false,
+        referer: reqMeta.referer || null,
+        origin: reqMeta.origin || null,
+        userAgent: reqMeta.userAgent || null,
+        headers: reqMeta.headers || {}
       };
     }
 
@@ -374,16 +391,37 @@ async function recordCapture(entry) {
   await chrome.storage.local.set({ recentCaptures: recentCaptures.slice(0, 15) });
 }
 
-async function handoffToSplits(url, filename, refererHint, videoQuality = null, promptUser = true) {
+async function handoffToSplits(
+  url,
+  filename,
+  refererHint,
+  videoQuality = null,
+  promptUser = true,
+  mediaMeta = null
+) {
   const cached = headerCache.get(url) || {};
   const cookies = await getCookieHeader(url);
+  // Prefer the actual request Referer/Origin (e.g. embedded iframe player) over the top-level page URL
+  const effectiveReferer = mediaMeta?.referer || cached.referer || refererHint || null;
+  const effectiveHeaders = {
+    ...(cached.headers || {}),
+    ...(mediaMeta?.headers || {})
+  };
+  if (mediaMeta?.origin && !effectiveHeaders["Origin"]) {
+    effectiveHeaders["Origin"] = mediaMeta.origin;
+  } else if (cached.origin && !effectiveHeaders["Origin"]) {
+    effectiveHeaders["Origin"] = cached.origin;
+  }
+  if (mediaMeta?.isHls) {
+    effectiveHeaders["X-Splits-Is-Hls"] = "1";
+  }
   const payload = {
     url,
     filename: filename || null,
-    referer: refererHint || cached.referer || null,
-    userAgent: cached.userAgent || navigator.userAgent,
+    referer: effectiveReferer,
+    userAgent: mediaMeta?.userAgent || cached.userAgent || navigator.userAgent,
     cookies,
-    headers: cached.headers || {},
+    headers: effectiveHeaders,
     startImmediately: true,
     videoQuality: videoQuality || null,
     promptUser: Boolean(promptUser)
@@ -543,17 +581,34 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return false;
   }
   if (msg.type === "downloadMedia") {
+    const tabId = msg.tabId ?? sender.tab?.id;
+    let matchedEntry = null;
+    if (tabId != null && tabMedia.has(tabId)) {
+      for (const entry of tabMedia.get(tabId).values()) {
+        if (entry.url === msg.url) {
+          matchedEntry = entry;
+          break;
+        }
+      }
+    }
     const title = sanitizeTitle(msg.title || sender.tab?.title || "video");
-    const ext = msg.ext || "mp4";
+    const isHls = Boolean(msg.isHls || matchedEntry?.isHls);
+    const ext = isHls ? "mp4" : msg.ext || matchedEntry?.ext || "mp4";
     const qualityTag = msg.label ? ` [${msg.label.replace(/[^a-zA-Z0-9 +()-]/g, "")}]` : "";
     const filename = `${title}${qualityTag}.${ext}`;
     const referer = msg.pageUrl || sender.tab?.url || null;
-    handoffToSplits(msg.url, filename, referer, msg.videoQuality || null).then(async (resp) => {
-      if (resp?.ok) {
-        await recordCapture({ filename, url: msg.url, status: "captured" });
+    const mediaMeta = {
+      ...(matchedEntry || {}),
+      isHls
+    };
+    handoffToSplits(msg.url, filename, referer, msg.videoQuality || null, true, mediaMeta).then(
+      async (resp) => {
+        if (resp?.ok) {
+          await recordCapture({ filename, url: msg.url, status: "captured" });
+        }
+        sendResponse(resp);
       }
-      sendResponse(resp);
-    });
+    );
     return true;
   }
   if (msg.type === "bulkDownloadTabLinks") {

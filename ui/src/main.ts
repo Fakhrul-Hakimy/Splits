@@ -383,7 +383,7 @@ function mountShell() {
           Total Speed: <strong id="stat-speed">—</strong>
         </div>
         <div>
-          Splits v<span id="stat-version">0.7.2</span> &nbsp;•&nbsp;
+          Splits v<span id="stat-version">0.7.3</span> &nbsp;•&nbsp;
           <a class="status-link" href="${BUG_MAILTO}" title="Report a bug via email">Report Bug (${CONTACT_EMAIL})</a> &nbsp;•&nbsp;
           <strong id="stat-author">fakhrulhakimy</strong> (MIT)
         </div>
@@ -589,7 +589,7 @@ function updateStatusBar() {
   const speedEl = document.getElementById("stat-speed");
   if (speedEl) speedEl.textContent = formatSpeed(totalSpeed);
   const verEl = document.getElementById("stat-version");
-  if (verEl) verEl.textContent = state.appInfo?.version ?? "0.7.2";
+  if (verEl) verEl.textContent = state.appInfo?.version ?? "0.7.3";
   const authorEl = document.getElementById("stat-author");
   if (authorEl) authorEl.textContent = state.appInfo?.author ?? "fakhrulhakimy";
 }
@@ -1006,7 +1006,7 @@ function renderModal() {
     html = `
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="modal modal-wide">
-          <h2>Browser Extension Setup (v${escapeHtml(state.appInfo?.extensionVersion ?? "0.7.2")})</h2>
+          <h2>Browser Extension Setup (v${escapeHtml(state.appInfo?.extensionVersion ?? "0.7.3")})</h2>
           <p style="color:var(--text-muted);line-height:1.5;margin-bottom:12px;">
             Splits automatically syncs the latest extension and registers Native Messaging for
             <strong>Brave, Microsoft Edge, Google Chrome, Opera, and Opera GX</strong>.
@@ -1084,7 +1084,7 @@ function renderModal() {
     `;
   } else if (state.modal === "updates") {
     const info = state.updateInfo;
-    const curVer = state.appInfo?.version ?? "0.7.2";
+    const curVer = state.appInfo?.version ?? "0.7.3";
     const cfg = state.config;
     const latest = info?.latestRelease;
     const prog = state.updateProgress;
@@ -1243,7 +1243,7 @@ function renderModal() {
         <div class="modal">
           <h2>About Splits</h2>
           <p style="margin-bottom:10px;line-height:1.5;">
-            <strong>Splits v${state.appInfo?.version ?? "0.7.2"}</strong> — High-Speed Open-Source Download Manager built in Rust.
+            <strong>Splits v${state.appInfo?.version ?? "0.7.3"}</strong> — High-Speed Open-Source Download Manager built in Rust.
           </p>
           <div class="code-box" style="margin-bottom:12px;line-height:1.6;">
             Registered Author: fakhrulhakimy<br/>

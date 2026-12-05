@@ -2,6 +2,13 @@
 
 All notable changes to **Splits** will be documented in this file.
 
+## [0.7.3] - 2026-12-06
+### Fixed & Improved
+- **Full Source Video Download for HLS (`.m3u8`) Streams (No More 814 B Playlist Files!)**:
+  - **Iframe `Origin` & `Referer` Preservation**: The browser extension now captures the exact `Origin` and `Referer` headers from embedded player requests (instead of overwriting `Referer` with the top-level webpage URL or dropping headers after 30 seconds), preventing streaming CDN 403 rejections.
+  - **Automatic `#EXTM3U` Content Sniffing**: Splits now peeks the first 16 bytes during probing to detect disguised HLS playlists (even when served as `.txt` or `application/octet-stream` without `.m3u8` in the URL) so it never saves the tiny playlist file instead of the video.
+  - **16-Connection HLS → Full Playable `.mp4` Engine**: Downloads all video segments concurrently (plus `#EXT-X-MAP` fMP4 init headers, separate `#EXT-X-MEDIA:TYPE=AUDIO` tracks, fake PNG/GIF header stripping for disguised anime segments, and automatic `AES-128` decryption via auto-managed `ffmpeg`), displays live estimated MB size/speed/ETA instead of the playlist's byte size, and losslessly remuxes into a single seekable `.mp4` file.
+
 ## [0.7.2] - 2026-12-06
 ### Improved & Added
 - **Cleaner Toolbar & Button Placement**: Streamlined the top header bar to focus on **Add URL**, **Bulk Download**, and clean ghost-style app utilities (**Extension**, **Updates**, **Settings**, **About**), while moving download controls (**Resume**, **Pause**, **Folder**, **SHA-256**, **Refresh URL**, **Delete**, **Pause All**, **Resume All**) into a dedicated action bar directly above the download table.

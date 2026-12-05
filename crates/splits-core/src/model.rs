@@ -250,6 +250,7 @@ pub struct ProbeInfo {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     pub mime_type: Option<String>,
+    pub is_hls_manifest: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

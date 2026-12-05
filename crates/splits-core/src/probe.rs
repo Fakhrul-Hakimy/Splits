@@ -42,10 +42,12 @@ pub fn build_request_headers(
     for (k, v) in extra {
         let lower = k.to_ascii_lowercase();
         // Avoid duplicating or conflicting with Range / Host / Content-Length / Accept-Encoding
+        // and strip internal Splits metadata headers before sending to remote CDNs
         if matches!(
             lower.as_str(),
             "host" | "range" | "content-length" | "connection" | "accept-encoding"
-        ) {
+        ) || lower.starts_with("x-splits-")
+        {
             continue;
         }
         if let (Ok(name), Ok(val)) = (
@@ -66,15 +68,15 @@ pub async fn probe_url(
 ) -> Result<ProbeInfo> {
     Url::parse(url).map_err(|e| EngineError::InvalidUrl(e.to_string()))?;
 
-    // Fast 1-RTT probe: GET with Range: bytes=0-0 immediately reveals total size,
-    // Range support, ETag, Last-Modified, Content-Disposition, and final redirect URL
-    // without wasting a round-trip on HEAD (which many CDNs reject or omit Accept-Ranges on).
+    // Fast 1-RTT probe: GET with Range: bytes=0-15 reveals total size, Range support,
+    // ETag, Last-Modified, Content-Disposition, final redirect URL, AND lets us sniff
+    // the first bytes for `#EXTM3U` HLS playlists even when disguised as `.txt` / `octet-stream`.
     let mut range_headers = headers.clone();
-    range_headers.insert(RANGE, HeaderValue::from_static("bytes=0-0"));
-    let resp = client.get(url).headers(range_headers).send().await?;
+    range_headers.insert(RANGE, HeaderValue::from_static("bytes=0-15"));
+    let mut resp = client.get(url).headers(range_headers).send().await?;
     let status = resp.status();
 
-    // Some strict servers return 416 for 0-0 on 0-byte files or reject Range on probe -> fallback to HEAD
+    // Some strict servers return 416 for range probe on 0-byte files or reject Range -> fallback to HEAD
     if status.as_u16() == 416 || (!status.is_success() && status.as_u16() != 206) {
         if let Ok(head_resp) = client.head(url).headers(headers.clone()).send().await {
             if head_resp.status().is_success() {
@@ -95,6 +97,7 @@ pub async fn probe_url(
                     total_bytes,
                     accept_ranges && total_bytes.is_some(),
                     suggested_filename,
+                    false,
                 ));
             }
         }
@@ -105,34 +108,62 @@ pub async fn probe_url(
     }
 
     let final_url = resp.url().to_string();
-    let resp_headers = resp.headers();
-
-    let (total_bytes, supports_range) = if status.as_u16() == 206 {
-        let total = resp_headers
-            .get(CONTENT_RANGE)
-            .and_then(|v| v.to_str().ok())
-            .and_then(parse_content_range_total);
-        (total, total.is_some())
-    } else {
-        let total = resp_headers
-            .get(CONTENT_LENGTH)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok());
-        let accept_ranges = resp_headers
-            .get(ACCEPT_RANGES)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.eq_ignore_ascii_case("bytes"))
-            .unwrap_or(false);
-        (total, accept_ranges && total.is_some())
+    let (total_bytes, supports_range) = {
+        let resp_headers = resp.headers();
+        if status.as_u16() == 206 {
+            let total = resp_headers
+                .get(CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(parse_content_range_total);
+            (total, total.is_some())
+        } else {
+            let total = resp_headers
+                .get(CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok());
+            let accept_ranges = resp_headers
+                .get(ACCEPT_RANGES)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.eq_ignore_ascii_case("bytes"))
+                .unwrap_or(false);
+            (total, accept_ranges && total.is_some())
+        }
     };
 
-    Ok(extract_probe_info(
+    let mut info = extract_probe_info(
         final_url,
-        resp_headers,
+        resp.headers(),
         total_bytes,
         supports_range,
         suggested_filename,
-    ))
+        false,
+    );
+
+    // Peek ONLY the first chunk (<= 16 bytes for 206, or first small packet for 200) to detect #EXTM3U
+    if total_bytes.map(|n| n <= 512 * 1024).unwrap_or(true) {
+        if let Ok(Some(first_chunk)) = resp.chunk().await {
+            if looks_like_extm3u(&first_chunk) {
+                info.is_hls_manifest = true;
+            }
+        }
+    }
+
+    Ok(info)
+}
+
+fn looks_like_extm3u(bytes: &[u8]) -> bool {
+    let mut slice = bytes;
+    if slice.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        slice = &slice[3..];
+    }
+    while let Some((&first, rest)) = slice.split_first() {
+        if first.is_ascii_whitespace() {
+            slice = rest;
+        } else {
+            break;
+        }
+    }
+    slice.starts_with(b"#EXTM3U")
 }
 
 fn extract_probe_info(
@@ -141,6 +172,7 @@ fn extract_probe_info(
     total_bytes: Option<u64>,
     supports_range: bool,
     suggested_filename: Option<&str>,
+    is_hls_manifest: bool,
 ) -> ProbeInfo {
     let cd_filename = headers
         .get(CONTENT_DISPOSITION)
@@ -179,6 +211,7 @@ fn extract_probe_info(
         etag,
         last_modified,
         mime_type,
+        is_hls_manifest,
     }
 }
 

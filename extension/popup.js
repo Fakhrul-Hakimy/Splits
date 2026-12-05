@@ -87,11 +87,13 @@ async function init() {
           chrome.runtime.sendMessage(
             {
               type: "downloadMedia",
+              tabId: activeTab.id,
               url: s.url,
               ext: s.ext,
               label: s.label,
               title: activeTab.title || "video",
-              pageUrl: activeTab.url || ""
+              pageUrl: activeTab.url || "",
+              isHls: Boolean(s.isHls)
             },
             (r) => {
               btn.textContent = r?.ok ? "✓ Sent to Splits!" : "Failed to connect";
