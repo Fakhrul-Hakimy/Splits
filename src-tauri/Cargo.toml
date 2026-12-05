@@ -18,7 +18,7 @@ dirs = "5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 splits-core = { path = "../crates/splits-core" }
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "~2.12.0", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
