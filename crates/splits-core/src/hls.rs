@@ -37,19 +37,22 @@ pub async fn download_hls_playlist(
     rate_limiter: Arc<RateLimiter>,
     cancel: CancellationToken,
 ) -> Result<u64> {
-    let media_playlist_url = resolve_media_playlist(&client, playlist_url, &headers).await?;
-    let resp = client
-        .get(&media_playlist_url)
-        .headers(headers.clone())
-        .send()
-        .await?;
+    let media_playlist_url =
+        resolve_media_playlist(&client, playlist_url, &headers, &cancel).await?;
+    let resp = tokio::select! {
+        _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+        r = client.get(&media_playlist_url).headers(headers.clone()).send() => r?,
+    };
     if !resp.status().is_success() {
         return Err(EngineError::HttpStatus {
             status: resp.status().as_u16(),
             message: "Failed to fetch HLS playlist".to_string(),
         });
     }
-    let body = resp.text().await?;
+    let body = tokio::select! {
+        _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+        t = resp.text() => t?,
+    };
     let base = Url::parse(&media_playlist_url)
         .map_err(|e| EngineError::InvalidUrl(e.to_string()))?;
 
@@ -107,7 +110,10 @@ pub async fn download_hls_playlist(
                 downloaded_total.fetch_add(len, Ordering::Relaxed);
                 progress.downloaded_bytes.fetch_add(len, Ordering::Relaxed);
                 if rate_limiter.get_limit() > 0 {
-                    rate_limiter.acquire(len).await;
+                    tokio::select! {
+                        _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+                        _ = rate_limiter.acquire(len) => {}
+                    }
                 }
                 Ok::<Vec<u8>, EngineError>(data)
             }));
@@ -129,8 +135,12 @@ async fn resolve_media_playlist(
     client: &Client,
     url: &str,
     headers: &HeaderMap,
+    cancel: &CancellationToken,
 ) -> Result<String> {
-    let resp = client.get(url).headers(headers.clone()).send().await?;
+    let resp = tokio::select! {
+        _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+        r = client.get(url).headers(headers.clone()).send() => r?,
+    };
     if !resp.status().is_success() {
         return Err(EngineError::HttpStatus {
             status: resp.status().as_u16(),
@@ -138,7 +148,10 @@ async fn resolve_media_playlist(
         });
     }
     let final_url = resp.url().to_string();
-    let body = resp.text().await?;
+    let body = tokio::select! {
+        _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+        t = resp.text() => t?,
+    };
     if !body.contains("#EXT-X-STREAM-INF") {
         return Ok(final_url);
     }
@@ -200,7 +213,10 @@ async fn fetch_hls_segment(
                 }
             }
         }
-        tokio::time::sleep(std::time::Duration::from_millis(250 * (attempt as u64 + 1))).await;
+        tokio::select! {
+            _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(250 * (attempt as u64 + 1))) => {}
+        }
     }
     Err(EngineError::Other(format!(
         "Failed to download HLS segment: {url}"

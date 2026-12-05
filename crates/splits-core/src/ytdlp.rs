@@ -228,12 +228,14 @@ async fn resolve_with_ytdlp(
     let mut cmd = Command::new(bin);
     cmd.args(["--no-playlist", "--no-warnings", "-f", fmt, "-j", url]);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
+    let child = cmd.spawn()?;
     let output = tokio::select! {
         _ = cancel.cancelled() => return Err(EngineError::Cancelled),
-        res = cmd.output() => res?,
+        res = child.wait_with_output() => res?,
     };
 
     if !output.status.success() {
@@ -253,6 +255,7 @@ async fn mux_video_audio(
     video_path: &Path,
     audio_path: &Path,
     output_path: &Path,
+    cancel: &CancellationToken,
 ) -> Result<()> {
     let mut cmd = Command::new(ffmpeg_bin);
     cmd.args([
@@ -268,10 +271,15 @@ async fn mux_video_audio(
         &output_path.to_string_lossy(),
     ]);
     cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+    cmd.kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let out = cmd.output().await?;
+    let child = cmd.spawn()?;
+    let out = tokio::select! {
+        _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+        res = child.wait_with_output() => res?,
+    };
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(EngineError::Other(format!(
@@ -305,14 +313,29 @@ pub async fn download_with_ytdlp<F>(
 where
     F: FnMut(u64, Option<String>),
 {
-    let bin = ensure_ytdlp().await?;
-    let ffmpeg_bin = ensure_ffmpeg().await.unwrap_or(None);
+    let bin = tokio::select! {
+        _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+        res = ensure_ytdlp() => res?,
+    };
+    let ffmpeg_bin = tokio::select! {
+        _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+        res = ensure_ffmpeg() => res.unwrap_or(None),
+    };
     std::fs::create_dir_all(save_dir)?;
 
     let (fmt, target_ext) = format_selector_for_quality(quality);
 
     // Step 1: Resolve deciphered direct stream URLs + exact headers via `yt-dlp -j`
-    if let Ok(info) = resolve_with_ytdlp(&bin, url, fmt, &cancel).await {
+    let resolved_info = match resolve_with_ytdlp(&bin, url, fmt, &cancel).await {
+        Ok(info) => Some(info),
+        Err(EngineError::Cancelled) => return Err(EngineError::Cancelled),
+        Err(_) => None,
+    };
+    if cancel.is_cancelled() {
+        return Err(EngineError::Cancelled);
+    }
+
+    if let Some(info) = resolved_info {
         let title = sanitize_filename(info.title.as_deref().unwrap_or("video"));
         let height_tag = info
             .requested_formats
@@ -362,8 +385,15 @@ where
             // Probe exact byte sizes if yt-dlp didn't include filesize
             let mut total_size: u64 = 0;
             for tr in &mut tracks {
+                if cancel.is_cancelled() {
+                    return Err(EngineError::Cancelled);
+                }
                 if tr.size.is_none() {
-                    if let Ok(p) = crate::probe::probe_url(&client, &tr.url, &tr.headers, None).await {
+                    let probe_res = tokio::select! {
+                        _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+                        p = crate::probe::probe_url(&client, &tr.url, &tr.headers, None) => p,
+                    };
+                    if let Ok(p) = probe_res {
                         tr.size = p.total_bytes;
                     }
                 }
@@ -487,7 +517,7 @@ where
                 // Lossless merge via hidden `ffmpeg -c copy` (< 0.5s!)
                 let desired_final = unique_path(&save_dir.join(&display_name));
                 let ff = ffmpeg_bin.unwrap();
-                let mux_res = mux_video_audio(&ff, &downloaded_paths[0], &downloaded_paths[1], &desired_final).await;
+                let mux_res = mux_video_audio(&ff, &downloaded_paths[0], &downloaded_paths[1], &desired_final, &cancel).await;
                 for p in downloaded_paths {
                     let _ = std::fs::remove_file(p);
                 }
@@ -559,6 +589,7 @@ where
     }
     cmd.arg(url);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.kill_on_drop(true);
 
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);

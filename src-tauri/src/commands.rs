@@ -3,7 +3,8 @@ use serde::Serialize;
 use splits_core::{
     check_for_updates as core_check_updates, compute_checksums, download_update_installer,
     installed_extension_version, is_newer_version, launch_installer, update_browser_extension,
-    AppConfig, CaptureRequest, ChecksumResult, DownloadTask, UpdateCheckResult, UpdateProgress,
+    AppConfig, BulkDownloadResult, CaptureRequest, ChecksumResult, DownloadTask, UpdateCheckResult,
+    UpdateProgress,
 };
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -46,6 +47,14 @@ pub async fn add_download(
         .add_download(request)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn add_bulk_downloads(
+    state: State<'_, AppState>,
+    requests: Vec<CaptureRequest>,
+) -> Result<BulkDownloadResult, String> {
+    Ok(state.engine.add_downloads_bulk(requests).await)
 }
 
 #[tauri::command]
@@ -308,10 +317,85 @@ fn find_browser_exe(id: &str) -> Option<PathBuf> {
             PathBuf::from(&pf86).join(r"Google\Chrome\Application\chrome.exe"),
             PathBuf::from(&local).join(r"Google\Chrome\Application\chrome.exe"),
         ],
+        "opera" => vec![
+            PathBuf::from(&local).join(r"Programs\Opera\opera.exe"),
+            PathBuf::from(&local).join(r"Programs\Opera\launcher.exe"),
+            PathBuf::from(&pf).join(r"Opera\opera.exe"),
+            PathBuf::from(&pf).join(r"Opera\launcher.exe"),
+            PathBuf::from(&pf86).join(r"Opera\opera.exe"),
+            PathBuf::from(&pf86).join(r"Opera\launcher.exe"),
+        ],
+        "opera_gx" => vec![
+            PathBuf::from(&local).join(r"Programs\Opera GX\opera.exe"),
+            PathBuf::from(&local).join(r"Programs\Opera GX\launcher.exe"),
+            PathBuf::from(&pf).join(r"Opera GX\opera.exe"),
+            PathBuf::from(&pf).join(r"Opera GX\launcher.exe"),
+            PathBuf::from(&pf86).join(r"Opera GX\opera.exe"),
+            PathBuf::from(&pf86).join(r"Opera GX\launcher.exe"),
+        ],
         _ => vec![],
     };
     candidates.into_iter().find(|p| p.exists())
 }
+
+#[cfg(windows)]
+pub fn ensure_native_messaging_hosts() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(exe_dir) = exe.parent() else {
+        return;
+    };
+
+    let manifest_path = {
+        let installed = exe_dir.join("com.fakhrulhakimy.splits.json");
+        if installed.exists() {
+            installed
+        } else {
+            let nmh = exe_dir.join("splits-nmh.exe");
+            if !nmh.exists() {
+                return;
+            }
+            let fallback = AppConfig::data_dir().join("com.fakhrulhakimy.splits.json");
+            let manifest = serde_json::json!({
+                "name": "com.fakhrulhakimy.splits",
+                "description": "Splits Download Manager Native Messaging Host by fakhrulhakimy",
+                "path": nmh.to_string_lossy(),
+                "type": "stdio",
+                "allowed_origins": [
+                    "chrome-extension://jbmkofgcmeghpccipeiondbmipnjdlmf/"
+                ]
+            });
+            if let Some(parent) = fallback.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(json) = serde_json::to_string_pretty(&manifest) {
+                let _ = std::fs::write(&fallback, json);
+            }
+            fallback
+        }
+    };
+
+    let manifest_str = manifest_path.to_string_lossy().to_string();
+    let reg_keys = [
+        r"HKCU\Software\Google\Chrome\NativeMessagingHosts\com.fakhrulhakimy.splits",
+        r"HKCU\Software\Microsoft\Edge\NativeMessagingHosts\com.fakhrulhakimy.splits",
+        r"HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.fakhrulhakimy.splits",
+        r"HKCU\Software\Opera Software\NativeMessagingHosts\com.fakhrulhakimy.splits",
+    ];
+    for key in reg_keys {
+        let _ = std::process::Command::new("reg")
+            .args(["add", key, "/ve", "/t", "REG_SZ", "/d", &manifest_str, "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+}
+
+#[cfg(not(windows))]
+pub fn ensure_native_messaging_hosts() {}
 
 #[tauri::command]
 pub fn detect_browsers() -> Vec<DetectedBrowser> {
@@ -337,16 +421,32 @@ pub fn detect_browsers() -> Vec<DetectedBrowser> {
             extensions_url: "chrome://extensions",
         });
     }
+    if find_browser_exe("opera").is_some() {
+        found.push(DetectedBrowser {
+            id: "opera",
+            name: "Opera",
+            extensions_url: "opera://extensions",
+        });
+    }
+    if find_browser_exe("opera_gx").is_some() {
+        found.push(DetectedBrowser {
+            id: "opera_gx",
+            name: "Opera GX",
+            extensions_url: "opera://extensions",
+        });
+    }
     found
 }
 
 #[tauri::command]
 pub fn open_browser_extensions_page(app: AppHandle, browser_id: String) -> Result<String, String> {
+    ensure_native_messaging_hosts();
     let ext_dir = resolve_extension_dir(&app);
     let ext_str = ext_dir.to_string_lossy().to_string();
     let url = match browser_id.as_str() {
         "brave" => "brave://extensions",
         "edge" => "edge://extensions",
+        "opera" | "opera_gx" => "opera://extensions",
         _ => "chrome://extensions",
     };
     if let Some(exe) = find_browser_exe(&browser_id) {

@@ -68,7 +68,7 @@ jobs:
           # Copy NSIS setup installer(s)
           Get-ChildItem "target/release/bundle/nsis/*.exe" | Copy-Item -Destination release-artifacts/
 
-          # Package Brave / Edge / Chrome extension into a clean zip
+          # Package Brave / Edge / Chrome / Opera extension into a clean zip
           $extZip = "release-artifacts/Splits-Browser-Extension-v$ver.zip"
           Compress-Archive -Path extension/* -DestinationPath $extZip -Force
 
@@ -101,8 +101,8 @@ jobs:
           ---
 
           ### Downloads
-          - **Windows Installer (`Splits_*_x64-setup.exe`)**: Installs Splits, creates Start Menu/Desktop shortcuts, and automatically registers the Native Messaging Host for **Brave**, **Microsoft Edge**, and **Google Chrome**.
-          - **Browser Extension (`Splits-Browser-Extension-*.zip`)**: Update directly inside Splits (**Updates → Update Extension**) or extract & load via `brave://extensions` / `edge://extensions`.
+          - **Windows Installer (`Splits_*_x64-setup.exe`)**: Installs Splits, creates Start Menu/Desktop shortcuts, and automatically registers the Native Messaging Host for **Brave**, **Microsoft Edge**, **Google Chrome**, and **Opera / Opera GX**.
+          - **Browser Extension (`Splits-Browser-Extension-*.zip`)**: Update directly inside Splits (**Updates → Update Extension**) or extract & load via `brave://extensions`, `edge://extensions`, `chrome://extensions`, or `opera://extensions`.
           - **`SHA256SUMS.txt`**: Verify installer and extension archive integrity.
           "@
           $body | Out-File -FilePath release-artifacts/release-notes.md -Encoding utf8

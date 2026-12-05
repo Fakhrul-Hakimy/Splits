@@ -1,7 +1,7 @@
 // Splits Browser Extension — Background Service Worker (MV3)
 // Author: fakhrulhakimy | License: MIT
-// Supports Brave, Microsoft Edge, and Google Chrome
-// Features: Auto-intercept downloads, cookie/header forwarding, YouTube & HLS/MP4 video sniffer
+// Supports Brave, Microsoft Edge, Google Chrome, and Opera / Opera GX
+// Features: Auto-intercept downloads, bulk link capture, cookie/header forwarding, YouTube & HLS/MP4 video sniffer
 
 const NATIVE_HOST = "com.fakhrulhakimy.splits";
 
@@ -96,31 +96,42 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 });
 
 // Pre-capture outgoing request headers (Referer, Authorization, User-Agent)
-chrome.webRequest.onBeforeSendHeaders.addListener(
-  (details) => {
-    if (!details.url.startsWith("http")) return;
-    const headers = {};
-    let referer = null;
-    let userAgent = null;
-    for (const h of details.requestHeaders || []) {
-      const lower = h.name.toLowerCase();
-      if (lower === "referer") referer = h.value;
-      else if (lower === "user-agent") userAgent = h.value;
-      else if (lower === "authorization" || lower === "accept") {
-        headers[h.name] = h.value;
-      }
+const onBeforeSendHeadersListener = (details) => {
+  if (!details.url.startsWith("http")) return;
+  const headers = {};
+  let referer = null;
+  let userAgent = null;
+  for (const h of details.requestHeaders || []) {
+    const lower = h.name.toLowerCase();
+    if (lower === "referer") referer = h.value;
+    else if (lower === "user-agent") userAgent = h.value;
+    else if (lower === "authorization" || lower === "accept") {
+      headers[h.name] = h.value;
     }
-    headerCache.set(details.url, {
-      ts: Date.now(),
-      referer,
-      userAgent,
-      headers
-    });
-    if (headerCache.size > 500) pruneHeaderCache();
-  },
-  { urls: ["<all_urls>"] },
-  ["requestHeaders", "extraHeaders"]
-);
+  }
+  headerCache.set(details.url, {
+    ts: Date.now(),
+    referer,
+    userAgent,
+    headers
+  });
+  if (headerCache.size > 500) pruneHeaderCache();
+};
+
+try {
+  chrome.webRequest.onBeforeSendHeaders.addListener(
+    onBeforeSendHeadersListener,
+    { urls: ["<all_urls>"] },
+    ["requestHeaders", "extraHeaders"]
+  );
+} catch {
+  // Fallback for Chromium/Opera builds that reject extraHeaders
+  chrome.webRequest.onBeforeSendHeaders.addListener(
+    onBeforeSendHeadersListener,
+    { urls: ["<all_urls>"] },
+    ["requestHeaders"]
+  );
+}
 
 // Fast pre-header sniffer: catches YouTube videoplayback (including SABR/POST) & .m3u8 immediately
 chrome.webRequest.onBeforeRequest.addListener(
@@ -380,6 +391,37 @@ async function handoffToSplits(url, filename, refererHint, videoQuality = null, 
   return sendNative({ action: "capture", payload });
 }
 
+async function handoffBulkToSplits(urls, refererHint, promptUser = true) {
+  const cleanUrls = Array.from(new Set((urls || []).filter((u) => typeof u === "string" && u.startsWith("http"))));
+  if (cleanUrls.length === 0) {
+    return { ok: false, error: "No downloadable links found on this page" };
+  }
+  const cookieTarget = cleanUrls[0] || refererHint;
+  const cookies = cookieTarget ? await getCookieHeader(cookieTarget) : null;
+  const payload = {
+    urls: cleanUrls,
+    referer: refererHint || null,
+    userAgent: navigator.userAgent,
+    cookies,
+    headers: {},
+    startImmediately: true,
+    promptUser: Boolean(promptUser)
+  };
+  return sendNative({ action: "captureBulk", payload });
+}
+
+function collectLinksFromTab(tabId, selectionOnly = false) {
+  return new Promise((resolve) => {
+    chrome.tabs.sendMessage(tabId, { type: "collectPageLinks", selectionOnly }, (resp) => {
+      if (chrome.runtime.lastError || !resp) {
+        resolve([]);
+      } else {
+        resolve(resp.urls || []);
+      }
+    });
+  });
+}
+
 // Intercept browser downloads SYNCHRONOUSLY before Brave/Edge opens its Save As dialog
 chrome.downloads.onCreated.addListener((item) => {
   const url = item.finalUrl || item.url;
@@ -419,27 +461,47 @@ chrome.downloads.onCreated.addListener((item) => {
   );
 });
 
-// Context Menu: "Download with Splits"
+// Context Menus: "Download with Splits" & "Bulk Download Links with Splits"
 chrome.runtime.onInstalled.addListener(() => {
-  chrome.contextMenus.create({
-    id: "splits-download-link",
-    title: "Download with Splits",
-    contexts: ["link", "image", "audio", "video"]
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: "splits-download-link",
+      title: "Download with Splits",
+      contexts: ["link", "image", "audio", "video"]
+    });
+    chrome.contextMenus.create({
+      id: "splits-bulk-download",
+      title: "Bulk Download Links with Splits",
+      contexts: ["page", "selection"]
+    });
   });
 });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  if (info.menuItemId !== "splits-download-link") return;
-  const targetUrl = info.linkUrl || info.srcUrl;
-  if (!targetUrl || !targetUrl.startsWith("http")) return;
+  if (info.menuItemId === "splits-download-link") {
+    const targetUrl = info.linkUrl || info.srcUrl;
+    if (!targetUrl || !targetUrl.startsWith("http")) return;
 
-  const resp = await handoffToSplits(targetUrl, null, tab?.url || null);
-  if (resp && resp.ok) {
-    await recordCapture({
-      filename: resp.data?.filename || targetUrl,
-      url: targetUrl,
-      status: "captured"
-    });
+    const resp = await handoffToSplits(targetUrl, null, tab?.url || null);
+    if (resp && resp.ok) {
+      await recordCapture({
+        filename: resp.data?.filename || targetUrl,
+        url: targetUrl,
+        status: "captured"
+      });
+    }
+  } else if (info.menuItemId === "splits-bulk-download" && tab?.id != null) {
+    const urls = await collectLinksFromTab(tab.id, Boolean(info.selectionText));
+    if (urls.length > 0) {
+      const resp = await handoffBulkToSplits(urls, tab.url || null, true);
+      if (resp && resp.ok) {
+        await recordCapture({
+          filename: `Bulk (${urls.length} links)`,
+          url: tab.url || urls[0],
+          status: "captured"
+        });
+      }
+    }
   }
 });
 
@@ -491,6 +553,30 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await recordCapture({ filename, url: msg.url, status: "captured" });
       }
       sendResponse(resp);
+    });
+    return true;
+  }
+  if (msg.type === "bulkDownloadTabLinks") {
+    const tabId = msg.tabId ?? sender.tab?.id;
+    const pageUrl = msg.pageUrl || sender.tab?.url || null;
+    if (tabId == null) {
+      sendResponse({ ok: false, error: "No active tab" });
+      return false;
+    }
+    collectLinksFromTab(tabId, false).then(async (urls) => {
+      if (urls.length === 0) {
+        sendResponse({ ok: false, count: 0, error: "No downloadable file links found on this tab" });
+        return;
+      }
+      const resp = await handoffBulkToSplits(urls, pageUrl, true);
+      if (resp?.ok) {
+        await recordCapture({
+          filename: `Bulk (${urls.length} links)`,
+          url: pageUrl || urls[0],
+          status: "captured"
+        });
+      }
+      sendResponse({ ...resp, count: urls.length });
     });
     return true;
   }

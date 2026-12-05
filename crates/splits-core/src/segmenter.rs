@@ -447,6 +447,10 @@ async fn download_segment_with_retry(
             let chunk = match chunk_res {
                 Ok(c) => c,
                 Err(_) => {
+                    if cancel.is_cancelled() {
+                        let _ = flush_buffer(&mut write_buf, &mut buf_start_offset, disk_tx, progress, seg_idx).await;
+                        return Err(EngineError::Cancelled);
+                    }
                     stream_failed = true;
                     break;
                 }
@@ -483,7 +487,13 @@ async fn download_segment_with_retry(
             }
 
             if rate_limiter.get_limit() > 0 {
-                rate_limiter.acquire(to_write as u64).await;
+                tokio::select! {
+                    _ = cancel.cancelled() => {
+                        let _ = flush_buffer(&mut write_buf, &mut buf_start_offset, disk_tx, progress, seg_idx).await;
+                        return Err(EngineError::Cancelled);
+                    }
+                    _ = rate_limiter.acquire(to_write as u64) => {}
+                }
             }
 
             if cursor_offset > cached_end_byte {
@@ -568,6 +578,9 @@ async fn run_single_stream(
         let next_chunk = tokio::select! {
             _ = cancel.cancelled() => {
                 progress.active_connections.store(0, Ordering::Relaxed);
+                if let Some(seg) = progress.segments.lock().unwrap().first_mut() {
+                    seg.active = false;
+                }
                 return Ok(RunOutcome::Paused);
             }
             item = stream.next() => item,
@@ -577,7 +590,20 @@ async fn run_single_stream(
             break;
         };
 
-        let chunk = chunk_res?;
+        let chunk = match chunk_res {
+            Ok(c) => c,
+            Err(e) => {
+                if cancel.is_cancelled() {
+                    progress.active_connections.store(0, Ordering::Relaxed);
+                    if let Some(seg) = progress.segments.lock().unwrap().first_mut() {
+                        seg.active = false;
+                    }
+                    return Ok(RunOutcome::Paused);
+                }
+                progress.active_connections.store(0, Ordering::Relaxed);
+                return Err(EngineError::Network(e));
+            }
+        };
         if chunk.is_empty() {
             continue;
         }
@@ -590,7 +616,18 @@ async fn run_single_stream(
                 seg.end_byte = offset.saturating_sub(1);
             }
         }
-        rate_limiter.acquire(chunk.len() as u64).await;
+        if rate_limiter.get_limit() > 0 {
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    progress.active_connections.store(0, Ordering::Relaxed);
+                    if let Some(seg) = progress.segments.lock().unwrap().first_mut() {
+                        seg.active = false;
+                    }
+                    return Ok(RunOutcome::Paused);
+                }
+                _ = rate_limiter.acquire(chunk.len() as u64) => {}
+            }
+        }
     }
 
     progress.active_connections.store(0, Ordering::Relaxed);

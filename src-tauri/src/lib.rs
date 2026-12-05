@@ -47,12 +47,19 @@ pub fn run() {
                 ipc_port: ipc_info.port,
             });
 
+            // Ensure Native Messaging Host registry entries (Brave, Edge, Chrome, Opera / Opera GX)
+            std::thread::spawn(commands::ensure_native_messaging_hosts);
+
             // Forward engine events to WebView UI
             let handle = app.handle().clone();
             let mut rx = engine.subscribe();
             tauri::async_runtime::spawn(async move {
                 while let Ok(event) = rx.recv().await {
-                    if matches!(event, splits_core::EngineEvent::CapturePrompt { .. }) {
+                    if matches!(
+                        event,
+                        splits_core::EngineEvent::CapturePrompt { .. }
+                            | splits_core::EngineEvent::CaptureBulkPrompt { .. }
+                    ) {
                         if let Some(w) = handle.get_webview_window("main") {
                             let _ = w.show();
                             let _ = w.unminimize();
@@ -175,6 +182,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::list_downloads,
             commands::add_download,
+            commands::add_bulk_downloads,
             commands::pause_download,
             commands::resume_download,
             commands::pause_all,

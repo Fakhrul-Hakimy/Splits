@@ -255,11 +255,55 @@
     });
   }
 
-  // Listen for streams detected by background.js webRequest sniffer
-  chrome.runtime.onMessage.addListener((msg) => {
+  const BULK_EXT_RE =
+    /\.(zip|rar|7z|tar|gz|bz2|xz|zst|exe|msi|msix|iso|img|mp4|mkv|webm|avi|mov|mp3|flac|wav|m4a|pdf|apk|bin|dmg|deb|rpm|001|002|003|r\d{2}|part\d+)([?#].*)?$/i;
+
+  function collectPageLinks(selectionOnly) {
+    const found = [];
+    const seen = new Set();
+    const pushUrl = (u) => {
+      if (!u || typeof u !== "string") return;
+      try {
+        const parsed = new URL(u, location.href);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
+        const href = parsed.toString();
+        if (!seen.has(href)) {
+          seen.add(href);
+          found.push(href);
+        }
+      } catch {}
+    };
+
+    if (selectionOnly) {
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+        for (let i = 0; i < sel.rangeCount; i++) {
+          const frag = sel.getRangeAt(i).cloneContents();
+          frag.querySelectorAll("a[href]").forEach((a) => pushUrl(a.getAttribute("href")));
+        }
+        const textMatches = sel.toString().match(/https?:\/\/[^\s"'<>]+/gi) || [];
+        textMatches.forEach((m) => pushUrl(m));
+        if (found.length > 0) return found;
+      }
+    }
+
+    const anchors = Array.from(document.querySelectorAll("a[href]"));
+    for (const a of anchors) {
+      const href = a.href || "";
+      if (a.hasAttribute("download") || BULK_EXT_RE.test(href)) {
+        pushUrl(href);
+      }
+    }
+    return found;
+  }
+
+  // Listen for streams detected by background.js webRequest sniffer and bulk link requests
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg.type === "mediaUpdated") {
       networkStreams = msg.streams || [];
       render();
+    } else if (msg.type === "collectPageLinks") {
+      sendResponse({ urls: collectPageLinks(Boolean(msg.selectionOnly)) });
     }
   });
 

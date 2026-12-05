@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "Splits Download Manager",
-  "version": "0.6.3",
+  "version": "0.7.0",
   "author": "fakhrulhakimy",
-  "description": "High-speed download capture for Splits (Rust Download Manager). Automatically forwards authenticated cookies and headers from Brave, Edge, and Chrome.",
+  "description": "High-speed download capture for Splits (Rust Download Manager). Automatically forwards authenticated cookies and headers from Brave, Edge, Chrome, and Opera / Opera GX.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwAvrYmi8sNqHHB7MB0Eam1/8o7Gwu1yiG6wUSikyY1x0LUBTZR7NIzaW4DgJs9/3et9BbeehoL7Rg4D2wmRrTtQRApphjdfEqtl8pkNhcSjOUpCxi7V5yLl98y1an1SvMOjKTET+k66Id2STuVcpdj8WOcvpwtdHIDBMhMhuGpO80p/t9aSBABfstZ0PXj2R+pkvS3H7VmS1pOSXFWmXi8C5pzvdbcb4LUn4bVO8AmVhJ9u6122GOM23C1MSq048GnO/7wG3V/WoOrJUQbbSI/a8PnH+0UX160CiYvD1XimfOMbDGoynjtvfL8PVFNspltUtcOsUbdSbUt4TF+gdvQIDAQAB",
   "permissions": [
     "downloads",

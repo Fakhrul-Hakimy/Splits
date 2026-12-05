@@ -38,7 +38,7 @@ jobs:
       - name: Run Rust workspace tests
         run: cargo test -p splits-core -p splits-nmh
 
-      - name: Validate Brave/Edge/Chrome extension manifest
+      - name: Validate Brave/Edge/Chrome/Opera extension manifest
         shell: pwsh
         run: |
           $manifest = Get-Content extension/manifest.json -Raw | ConvertFrom-Json

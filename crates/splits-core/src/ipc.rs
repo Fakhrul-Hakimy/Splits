@@ -1,4 +1,4 @@
-use crate::model::{CaptureRequest, Result};
+use crate::model::{BulkCaptureRequest, CaptureRequest, Result};
 use crate::scheduler::DownloadEngine;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -38,6 +38,15 @@ struct CaptureResponse {
     ok: bool,
     task_id: String,
     filename: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BulkCaptureResponse {
+    ok: bool,
+    count: usize,
+    failed: usize,
+    prompt: bool,
 }
 
 #[derive(Serialize)]
@@ -86,6 +95,7 @@ pub async fn start_ipc_server(
         .route("/health", get(health_handler))
         .route("/rules", get(rules_handler))
         .route("/capture", post(capture_handler))
+        .route("/capture-bulk", post(capture_bulk_handler))
         .with_state(state);
 
     tokio::spawn(async move {
@@ -165,5 +175,65 @@ async fn capture_handler(
         ok: true,
         task_id: task.id,
         filename: task.filename,
+    }))
+}
+
+async fn capture_bulk_handler(
+    State(state): State<IpcState>,
+    headers: HeaderMap,
+    Json(req): Json<BulkCaptureRequest>,
+) -> std::result::Result<Json<BulkCaptureResponse>, (StatusCode, String)> {
+    if !is_authorized(&headers, &state.token) {
+        return Err((StatusCode::UNAUTHORIZED, "Unauthorized".to_string()));
+    }
+    if req.urls.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "No URLs provided".to_string()));
+    }
+    if req.prompt_user == Some(true) {
+        let count = req.urls.len();
+        state.engine.request_bulk_capture_prompt(req);
+        return Ok(Json(BulkCaptureResponse {
+            ok: true,
+            count,
+            failed: 0,
+            prompt: true,
+        }));
+    }
+
+    let BulkCaptureRequest {
+        urls,
+        save_dir,
+        referer,
+        user_agent,
+        cookies,
+        headers,
+        max_segments,
+        start_immediately,
+        ..
+    } = req;
+
+    let requests: Vec<CaptureRequest> = urls
+        .into_iter()
+        .map(|url| CaptureRequest {
+            url,
+            filename: None,
+            save_dir: save_dir.clone(),
+            referer: referer.clone(),
+            user_agent: user_agent.clone(),
+            cookies: cookies.clone(),
+            headers: headers.clone(),
+            max_segments,
+            start_immediately,
+            video_quality: None,
+            prompt_user: Some(false),
+        })
+        .collect();
+
+    let result = state.engine.add_downloads_bulk(requests).await;
+    Ok(Json(BulkCaptureResponse {
+        ok: true,
+        count: result.added.len(),
+        failed: result.failed.len(),
+        prompt: false,
     }))
 }

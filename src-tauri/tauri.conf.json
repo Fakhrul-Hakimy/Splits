@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Splits",
-  "version": "0.6.3",
+  "version": "0.7.0",
   "identifier": "com.fakhrulhakimy.splits",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -33,7 +33,7 @@
     "license": "MIT",
     "licenseFile": "../LICENSE",
     "shortDescription": "High-speed open-source multi-segment download manager",
-    "longDescription": "Splits is a lightweight, high-speed, open-source download manager written in Rust by fakhrulhakimy, featuring dynamic work-stealing segmentation, zero-merge positional disk writes, and Brave/Edge/Chrome browser capture.",
+    "longDescription": "Splits is a lightweight, high-speed, open-source download manager written in Rust by fakhrulhakimy, featuring dynamic work-stealing segmentation, bulk downloads, zero-merge positional disk writes, and Brave/Edge/Chrome/Opera browser capture.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

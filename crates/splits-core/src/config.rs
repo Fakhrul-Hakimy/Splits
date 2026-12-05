@@ -26,6 +26,10 @@ pub struct AppConfig {
     pub auto_check_updates: bool,
     #[serde(default)]
     pub auto_install_updates: bool,
+    #[serde(default)]
+    pub last_save_dir: Option<PathBuf>,
+    #[serde(default = "default_true")]
+    pub remember_last_save_dir: bool,
 }
 
 impl Default for AppConfig {
@@ -53,6 +57,8 @@ impl Default for AppConfig {
             excluded_domains: vec![],
             auto_check_updates: true,
             auto_install_updates: false,
+            last_save_dir: None,
+            remember_last_save_dir: true,
         }
     }
 }
@@ -89,14 +95,67 @@ impl AppConfig {
         Ok(())
     }
 
+    pub fn preferred_save_dir(&self) -> PathBuf {
+        if self.remember_last_save_dir {
+            if let Some(ref dir) = self.last_save_dir {
+                if !dir.as_os_str().is_empty() {
+                    return dir.clone();
+                }
+            }
+        }
+        self.download_dir.clone()
+    }
+
     pub fn resolve_save_dir(&self, custom_dir: Option<&PathBuf>, category: FileCategory) -> PathBuf {
         if let Some(dir) = custom_dir {
-            return dir.clone();
+            if !dir.as_os_str().is_empty() {
+                return dir.clone();
+            }
+        }
+        if self.remember_last_save_dir {
+            if let Some(ref dir) = self.last_save_dir {
+                if !dir.as_os_str().is_empty() && dir != &self.download_dir {
+                    return dir.clone();
+                }
+            }
         }
         if self.categorize_by_type {
             self.download_dir.join(category.subfolder_name())
         } else {
             self.download_dir.clone()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_last_save_dir_when_remember_enabled() {
+        let mut cfg = AppConfig::default();
+        cfg.download_dir = PathBuf::from("C:\\Downloads");
+        cfg.last_save_dir = Some(PathBuf::from("D:\\Parts"));
+        cfg.remember_last_save_dir = true;
+        cfg.categorize_by_type = true;
+
+        assert_eq!(cfg.preferred_save_dir(), PathBuf::from("D:\\Parts"));
+        assert_eq!(
+            cfg.resolve_save_dir(None, FileCategory::Compressed),
+            PathBuf::from("D:\\Parts")
+        );
+
+        let explicit = PathBuf::from("E:\\Custom");
+        assert_eq!(
+            cfg.resolve_save_dir(Some(&explicit), FileCategory::Compressed),
+            PathBuf::from("E:\\Custom")
+        );
+
+        cfg.remember_last_save_dir = false;
+        assert_eq!(cfg.preferred_save_dir(), PathBuf::from("C:\\Downloads"));
+        assert_eq!(
+            cfg.resolve_save_dir(None, FileCategory::Compressed),
+            PathBuf::from("C:\\Downloads").join("Compressed")
+        );
     }
 }

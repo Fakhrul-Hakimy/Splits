@@ -1,7 +1,8 @@
 use crate::config::AppConfig;
 use crate::db::Database;
 use crate::model::{
-    CaptureRequest, DownloadStatus, DownloadTask, EngineError, EngineEvent, FileCategory, Result,
+    BulkCaptureRequest, BulkDownloadError, BulkDownloadResult, CaptureRequest, DownloadStatus,
+    DownloadTask, EngineError, EngineEvent, FileCategory, Result,
 };
 use crate::probe::{build_request_headers, filename_from_url, probe_url, sanitize_filename};
 use crate::segmenter::{run_download, LiveProgress, RunOutcome, SegmentRunConfig};
@@ -10,7 +11,7 @@ use crate::throttle::RateLimiter;
 use chrono::Utc;
 use reqwest::Client;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, Semaphore};
@@ -107,8 +108,34 @@ impl DownloadEngine {
         let _ = self.events_tx.send(EngineEvent::CapturePrompt { request });
     }
 
+    pub fn request_bulk_capture_prompt(&self, request: BulkCaptureRequest) {
+        let _ = self
+            .events_tx
+            .send(EngineEvent::CaptureBulkPrompt { request });
+    }
+
+    pub fn remember_save_dir(&self, dir: &Path) {
+        if dir.as_os_str().is_empty() {
+            return;
+        }
+        let mut cfg = self.config.write().unwrap();
+        if cfg.remember_last_save_dir {
+            let pb = dir.to_path_buf();
+            if cfg.last_save_dir.as_ref() != Some(&pb) {
+                cfg.last_save_dir = Some(pb);
+                let _ = cfg.save(&self.data_dir);
+            }
+        }
+    }
+
     pub async fn add_download(self: &Arc<Self>, req: CaptureRequest) -> Result<DownloadTask> {
         url::Url::parse(&req.url).map_err(|e| EngineError::InvalidUrl(e.to_string()))?;
+
+        if let Some(ref custom_dir) = req.save_dir {
+            if !custom_dir.as_os_str().is_empty() {
+                self.remember_save_dir(custom_dir);
+            }
+        }
 
         let cfg = self.get_config();
         let initial_name = req
@@ -179,6 +206,24 @@ impl DownloadEngine {
         }
 
         Ok(task)
+    }
+
+    pub async fn add_downloads_bulk(
+        self: &Arc<Self>,
+        requests: Vec<CaptureRequest>,
+    ) -> BulkDownloadResult {
+        let mut result = BulkDownloadResult::default();
+        for req in requests {
+            let url = req.url.clone();
+            match self.add_download(req).await {
+                Ok(task) => result.added.push(task),
+                Err(err) => result.failed.push(BulkDownloadError {
+                    url,
+                    error: err.to_string(),
+                }),
+            }
+        }
+        result
     }
 
     pub fn pause_download(&self, id: &str) -> Result<()> {
@@ -315,6 +360,15 @@ impl DownloadEngine {
         Ok(())
     }
 
+    fn has_newer_run(&self, id: &str, run_id: u64) -> bool {
+        self.active_runs
+            .read()
+            .unwrap()
+            .get(id)
+            .map(|r| r.run_id != run_id)
+            .unwrap_or(false)
+    }
+
     fn spawn_task_runner(self: &Arc<Self>, id: String) {
         let cancel = CancellationToken::new();
         let run_id = NEXT_RUN_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -334,7 +388,7 @@ impl DownloadEngine {
 
         let engine = Arc::clone(self);
         tokio::spawn(async move {
-            let result = engine.execute_task(&id, cancel.clone()).await;
+            let result = engine.execute_task(&id, run_id, cancel.clone()).await;
             {
                 let mut runs = engine.active_runs.write().unwrap();
                 if runs.get(&id).map(|r| r.run_id) == Some(run_id) {
@@ -343,7 +397,10 @@ impl DownloadEngine {
             }
 
             if let Err(err) = result {
-                if matches!(err, EngineError::Cancelled) {
+                if cancel.is_cancelled()
+                    || matches!(err, EngineError::Cancelled)
+                    || engine.has_newer_run(&id, run_id)
+                {
                     return;
                 }
                 let mut tasks = engine.tasks.write().unwrap();
@@ -366,11 +423,15 @@ impl DownloadEngine {
         });
     }
 
-    async fn execute_task(&self, id: &str, cancel: CancellationToken) -> Result<()> {
+    async fn execute_task(&self, id: &str, run_id: u64, cancel: CancellationToken) -> Result<()> {
         let _permit = tokio::select! {
             _ = cancel.cancelled() => return Err(EngineError::Cancelled),
             p = self.concurrency.acquire() => p.map_err(|e| EngineError::Other(e.to_string()))?,
         };
+
+        if cancel.is_cancelled() || self.has_newer_run(id, run_id) {
+            return Err(EngineError::Cancelled);
+        }
 
         // 1. Mark Probing
         let mut task = {
@@ -387,7 +448,7 @@ impl DownloadEngine {
 
         // Fast path: YouTube & supported video platforms use auto-managed yt-dlp (up to 4K, zero HTTP 403)
         if crate::ytdlp::is_video_platform_url(&task.url) {
-            return self.execute_ytdlp_task(id, task, cancel).await;
+            return self.execute_ytdlp_task(id, run_id, task, cancel).await;
         }
 
         let headers = build_request_headers(
@@ -407,8 +468,8 @@ impl DownloadEngine {
             let cfg = self.get_config();
             let category = FileCategory::from_filename(&probe.filename);
             // Preserve custom save_dir if user chose one; otherwise re-categorize with probed filename
-            let save_dir = if task.save_dir == cfg.download_dir {
-                cfg.resolve_save_dir(None, category)
+            let save_dir = if task.save_dir == cfg.download_dir && cfg.categorize_by_type {
+                cfg.download_dir.join(category.subfolder_name())
             } else {
                 task.save_dir.clone()
             };
@@ -432,6 +493,10 @@ impl DownloadEngine {
             task.etag = probe.etag;
             task.last_modified = probe.last_modified;
             task.mime_type = probe.mime_type;
+        }
+
+        if cancel.is_cancelled() || self.has_newer_run(id, run_id) {
+            return Err(EngineError::Cancelled);
         }
 
         task.status = DownloadStatus::Downloading;
@@ -512,6 +577,9 @@ impl DownloadEngine {
             tokio::select! {
                 res = &mut download_fut => break res?,
                 _ = interval.tick() => {
+                    if cancel.is_cancelled() || self.has_newer_run(id, run_id) {
+                        continue;
+                    }
                     let now = Instant::now();
                     let dt = now.duration_since(last_tick).as_secs_f64().max(0.05);
                     let (dl, active, segs) = progress.snapshot();
@@ -558,11 +626,17 @@ impl DownloadEngine {
             }
         };
 
-        let (dl, _, segs) = progress.snapshot();
+        let (dl, _, mut segs) = progress.snapshot();
 
         match outcome {
             RunOutcome::Paused => {
                 let _ = file.sync_data();
+                if self.has_newer_run(id, run_id) {
+                    return Ok(());
+                }
+                for seg in &mut segs {
+                    seg.active = false;
+                }
                 let mut tasks = self.tasks.write().unwrap();
                 if let Some(t) = tasks.get_mut(id) {
                     t.downloaded_bytes = dl;
@@ -610,9 +684,13 @@ impl DownloadEngine {
     async fn execute_ytdlp_task(
         &self,
         id: &str,
+        run_id: u64,
         mut task: DownloadTask,
         cancel: CancellationToken,
     ) -> Result<()> {
+        if cancel.is_cancelled() || self.has_newer_run(id, run_id) {
+            return Err(EngineError::Cancelled);
+        }
         task.status = DownloadStatus::Downloading;
         task.category = FileCategory::Videos;
         {
@@ -659,6 +737,9 @@ impl DownloadEngine {
             tokio::select! {
                 res = &mut dl_fut => break res,
                 _ = interval.tick() => {
+                    if cancel.is_cancelled() || self.has_newer_run(id, run_id) {
+                        continue;
+                    }
                     let now = Instant::now();
                     let dt = now.duration_since(last_tick).as_secs_f64().max(0.05);
                     let (dl, active, segs) = progress.snapshot();
@@ -693,11 +774,18 @@ impl DownloadEngine {
 
         match yt_result {
             Err(EngineError::Cancelled) => {
+                if self.has_newer_run(id, run_id) {
+                    return Ok(());
+                }
                 let mut tasks = self.tasks.write().unwrap();
                 if let Some(t) = tasks.get_mut(id) {
                     t.status = DownloadStatus::Paused;
                     t.speed_bps = 0;
+                    t.eta_seconds = None;
                     t.active_connections = 0;
+                    for seg in &mut t.segments {
+                        seg.active = false;
+                    }
                     let _ = self.db.upsert_task(t);
                     let _ = self.events_tx.send(EngineEvent::TaskUpdated { task: t.clone() });
                 }

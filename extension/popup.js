@@ -10,6 +10,28 @@ async function init() {
     await chrome.storage.sync.set({ enabled: toggle.checked });
   });
 
+  const bulkBtn = document.getElementById("btn-bulk-tab");
+  if (bulkBtn) {
+    bulkBtn.addEventListener("click", async () => {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab?.id) return;
+      bulkBtn.textContent = "Scanning page links...";
+      chrome.runtime.sendMessage(
+        { type: "bulkDownloadTabLinks", tabId: tab.id, pageUrl: tab.url || "" },
+        (resp) => {
+          if (resp?.ok) {
+            bulkBtn.textContent = `✓ Sent ${resp.count} links to Splits!`;
+          } else {
+            bulkBtn.textContent = resp?.error || "No downloadable links found";
+          }
+          setTimeout(() => {
+            bulkBtn.textContent = "Bulk Grab Links on Page";
+          }, 2500);
+        }
+      );
+    });
+  }
+
   document.getElementById("btn-options").addEventListener("click", () => {
     chrome.runtime.openOptionsPage();
   });

@@ -2,7 +2,7 @@
 //! Author: fakhrulhakimy | License: MIT
 //!
 //! Speaks Chromium's 32-bit little-endian length-prefixed JSON stdio protocol
-//! for Brave, Microsoft Edge, and Google Chrome. Forwards browser download
+//! for Brave, Microsoft Edge, Google Chrome, and Opera / Opera GX. Forwards browser download
 //! captures to the running Splits instance via localhost IPC, automatically
 //! launching Splits if it is not running yet.
 
@@ -153,6 +153,42 @@ fn handle_message(msg: IncomingMessage) -> OutgoingResponse {
             match ureq::post(&url)
                 .set("Authorization", &format!("Bearer {}", info.token))
                 .timeout(Duration::from_secs(5))
+                .send_json(msg.payload)
+            {
+                Ok(resp) => match resp.into_json::<Value>() {
+                    Ok(val) => OutgoingResponse {
+                        ok: true,
+                        data: Some(val),
+                        error: None,
+                    },
+                    Err(e) => OutgoingResponse {
+                        ok: false,
+                        data: None,
+                        error: Some(e.to_string()),
+                    },
+                },
+                Err(e) => OutgoingResponse {
+                    ok: false,
+                    data: None,
+                    error: Some(e.to_string()),
+                },
+            }
+        }
+        "captureBulk" => {
+            let info = match ensure_splits_running() {
+                Ok(i) => i,
+                Err(e) => {
+                    return OutgoingResponse {
+                        ok: false,
+                        data: None,
+                        error: Some(e),
+                    };
+                }
+            };
+            let url = format!("http://127.0.0.1:{}/capture-bulk", info.port);
+            match ureq::post(&url)
+                .set("Authorization", &format!("Bearer {}", info.token))
+                .timeout(Duration::from_secs(10))
                 .send_json(msg.payload)
             {
                 Ok(resp) => match resp.into_json::<Value>() {

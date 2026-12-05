@@ -16,8 +16,8 @@ pub use config::AppConfig;
 pub use integrity::{compute_checksums, ChecksumResult};
 pub use ipc::{start_ipc_server, IpcConnectionInfo};
 pub use model::{
-    CaptureRequest, DownloadStatus, DownloadTask, EngineError, EngineEvent, FileCategory, Result,
-    SegmentState,
+    BulkCaptureRequest, BulkDownloadError, BulkDownloadResult, CaptureRequest, DownloadStatus,
+    DownloadTask, EngineError, EngineEvent, FileCategory, Result, SegmentState,
 };
 pub use scheduler::DownloadEngine;
 pub use updater::{
@@ -270,5 +270,51 @@ mod integration_tests {
             .await
             .unwrap();
         assert_eq!(checksum.matches_expected, Some(true));
+    }
+
+    #[tokio::test]
+    async fn bulk_download_adds_valid_and_remembers_last_save_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let custom_dir = tmp.path().join("parts-folder");
+        std::fs::create_dir_all(&custom_dir).unwrap();
+
+        let (url, _) = spawn_test_server(256 * 1024, None, true).await;
+        let engine = DownloadEngine::new(data_dir.clone()).unwrap();
+
+        let result = engine
+            .add_downloads_bulk(vec![
+                CaptureRequest {
+                    url: url.clone(),
+                    filename: Some("archive.part1.rar".to_string()),
+                    save_dir: Some(custom_dir.clone()),
+                    start_immediately: Some(false),
+                    ..Default::default()
+                },
+                CaptureRequest {
+                    url: "not-a-valid-url".to_string(),
+                    save_dir: Some(custom_dir.clone()),
+                    start_immediately: Some(false),
+                    ..Default::default()
+                },
+                CaptureRequest {
+                    url: url.clone(),
+                    filename: Some("archive.part2.rar".to_string()),
+                    save_dir: None,
+                    start_immediately: Some(false),
+                    ..Default::default()
+                },
+            ])
+            .await;
+
+        assert_eq!(result.added.len(), 2);
+        assert_eq!(result.failed.len(), 1);
+        // Second valid task had save_dir = None and should automatically inherit remembered custom_dir
+        assert_eq!(result.added[0].save_dir, custom_dir);
+        assert_eq!(result.added[1].save_dir, custom_dir);
+
+        // Reload config from disk and confirm last_save_dir persisted
+        let reloaded = AppConfig::load(&data_dir).unwrap();
+        assert_eq!(reloaded.last_save_dir, Some(custom_dir));
     }
 }

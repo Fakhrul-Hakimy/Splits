@@ -1,6 +1,6 @@
 ; Splits Windows NSIS Installer Hooks
 ; Author: fakhrulhakimy | License: MIT
-; Automatically registers the Splits Native Messaging Host for Brave, Microsoft Edge, and Google Chrome.
+; Automatically registers the Splits Native Messaging Host for Brave, Microsoft Edge, Google Chrome, and Opera / Opera GX.
 
 !macro NSIS_HOOK_POSTINSTALL
   ; Write Native Messaging Host manifest JSON next to splits-nmh.exe
@@ -23,10 +23,11 @@
   FileWrite $0 '}$\r$\n'
   FileClose $0
 
-  ; Register Native Messaging Host for Google Chrome, Microsoft Edge, and Brave Browser
+  ; Register Native Messaging Host for Google Chrome, Microsoft Edge, Brave Browser, and Opera / Opera GX
   WriteRegStr HKCU "Software\Google\Chrome\NativeMessagingHosts\com.fakhrulhakimy.splits" "" "$INSTDIR\com.fakhrulhakimy.splits.json"
   WriteRegStr HKCU "Software\Microsoft\Edge\NativeMessagingHosts\com.fakhrulhakimy.splits" "" "$INSTDIR\com.fakhrulhakimy.splits.json"
   WriteRegStr HKCU "Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.fakhrulhakimy.splits" "" "$INSTDIR\com.fakhrulhakimy.splits.json"
+  WriteRegStr HKCU "Software\Opera Software\NativeMessagingHosts\com.fakhrulhakimy.splits" "" "$INSTDIR\com.fakhrulhakimy.splits.json"
 
   ; Automatically sync bundled extension into %LOCALAPPDATA%\Splits\extension on every install/upgrade
   CreateDirectory "$LOCALAPPDATA\Splits\extension"
@@ -37,6 +38,7 @@
   DeleteRegKey HKCU "Software\Google\Chrome\NativeMessagingHosts\com.fakhrulhakimy.splits"
   DeleteRegKey HKCU "Software\Microsoft\Edge\NativeMessagingHosts\com.fakhrulhakimy.splits"
   DeleteRegKey HKCU "Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.fakhrulhakimy.splits"
+  DeleteRegKey HKCU "Software\Opera Software\NativeMessagingHosts\com.fakhrulhakimy.splits"
   Delete "$INSTDIR\com.fakhrulhakimy.splits.json"
 !macroend
 

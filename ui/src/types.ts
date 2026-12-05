@@ -64,6 +64,8 @@ export interface AppConfig {
   excludedDomains: string[];
   autoCheckUpdates: boolean;
   autoInstallUpdates: boolean;
+  lastSaveDir: string | null;
+  rememberLastSaveDir: boolean;
 }
 
 export interface ReleaseEntry {
@@ -141,10 +143,33 @@ export interface CaptureRequest {
   promptUser?: boolean | null;
 }
 
+export interface BulkCaptureRequest {
+  urls: string[];
+  saveDir?: string | null;
+  referer?: string | null;
+  userAgent?: string | null;
+  cookies?: string | null;
+  headers?: Record<string, string>;
+  maxSegments?: number | null;
+  startImmediately?: boolean | null;
+  promptUser?: boolean | null;
+}
+
+export interface BulkDownloadError {
+  url: string;
+  error: string;
+}
+
+export interface BulkDownloadResult {
+  added: DownloadTask[];
+  failed: BulkDownloadError[];
+}
+
 export type EngineEvent =
   | { type: "taskAdded"; task: DownloadTask }
   | { type: "taskUpdated"; task: DownloadTask }
   | { type: "taskRemoved"; id: string }
   | { type: "taskCompleted"; task: DownloadTask }
   | { type: "taskFailed"; id: string; error: string }
-  | { type: "capturePrompt"; request: CaptureRequest };
+  | { type: "capturePrompt"; request: CaptureRequest }
+  | { type: "captureBulkPrompt"; request: BulkCaptureRequest };

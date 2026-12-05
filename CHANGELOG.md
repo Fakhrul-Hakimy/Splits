@@ -2,6 +2,16 @@
 
 All notable changes to **Splits** will be documented in this file.
 
+## [0.7.0] - 2026-12-05
+### Added
+- **Bulk Download Mode**: Queue multiple downloads at once via **+ Bulk Download** — paste URL lists, import `.txt` files, expand numbered multi-part ranges (e.g. `archive.part[01-10].rar`), or grab all downloadable / highlighted links directly from a browser tab via the Splits extension popup or right-click menu.
+- **Opera & Opera GX Extension Support**: Added Native Messaging Host registration (`Software\Opera Software\NativeMessagingHosts`), automatic Opera & Opera GX browser detection, 1-click `opera://extensions` setup helper, and Opera-safe MV3 request header handling.
+- **Remember Last Selected Download Folder**: Automatically remembers the last folder you downloaded to across single downloads, browser capture popups, bulk downloads, and app restarts — so multi-part downloads don't require re-selecting the save folder every time (configurable in **Settings**).
+- **1-Click Inline Pause / Resume / Open Row Buttons**: Added quick action buttons directly on every download row alongside the top toolbar controls.
+
+### Fixed
+- **Pause Button Unclickable & Pause Reliability**: Refactored the desktop UI to perform surgical in-place DOM updates during live 5 Hz progress updates instead of re-rendering the whole DOM (which previously dropped clicks mid-press and reset open modals/menus). Hardened backend pause/cancel handling across segmented HTTP, single-stream, HLS, and `yt-dlp` downloads to prevent stale ticks, post-pause fallback launches, or race conditions on rapid pause/resume.
+
 ## [0.6.3] - 2026-11-30
 ### Fixed
 - **No Blank CMD Flash When Opening Files**: Switched `open_downloaded_file` from `cmd /C start` to native Windows `ShellExecuteW` via `tauri-plugin-opener`, opening downloaded files cleanly with zero console window flash.

@@ -212,6 +212,35 @@ pub struct CaptureRequest {
     pub prompt_user: Option<bool>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkCaptureRequest {
+    pub urls: Vec<String>,
+    pub save_dir: Option<PathBuf>,
+    pub referer: Option<String>,
+    pub user_agent: Option<String>,
+    pub cookies: Option<String>,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+    pub max_segments: Option<u32>,
+    pub start_immediately: Option<bool>,
+    pub prompt_user: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkDownloadError {
+    pub url: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkDownloadResult {
+    pub added: Vec<DownloadTask>,
+    pub failed: Vec<BulkDownloadError>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ProbeInfo {
     pub final_url: String,
@@ -232,4 +261,5 @@ pub enum EngineEvent {
     TaskCompleted { task: DownloadTask },
     TaskFailed { id: String, error: String },
     CapturePrompt { request: CaptureRequest },
+    CaptureBulkPrompt { request: BulkCaptureRequest },
 }
