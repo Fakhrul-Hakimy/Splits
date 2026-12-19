@@ -119,14 +119,47 @@ impl PositionalFile {
 
     /// Atomically renames `<file>.splits.part` to a collision-free final path.
     /// Must be called after all other clones of `PositionalFile` are dropped.
+    /// Retries transient Windows Defender / OneDrive sharing locks on `.exe` files
+    /// and falls back to copy+remove if rename remains locked.
     pub fn finalize(self, desired_final_path: &Path) -> Result<PathBuf> {
-        self.file.sync_data()?;
+        let _ = self.file.sync_data();
         let part_path = self.part_path.clone();
         drop(self.file);
 
         let final_path = unique_path(desired_final_path);
-        std::fs::rename(&part_path, &final_path)?;
-        Ok(final_path)
+        let mut last_err: Option<std::io::Error> = None;
+
+        for attempt in 0..15u32 {
+            match std::fs::rename(&part_path, &final_path) {
+                Ok(()) => return Ok(final_path),
+                Err(e) => {
+                    let transient = e.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(e.raw_os_error(), Some(5 | 32 | 33));
+                    last_err = Some(e);
+                    if !transient {
+                        break;
+                    }
+                    let delay_ms = (50 * (attempt as u64 + 1)).min(300);
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                }
+            }
+        }
+
+        // Fallback if Windows Defender / OneDrive still holds a read lock on the .part handle:
+        // copy into the final path and clean up .part best-effort.
+        if std::fs::copy(&part_path, &final_path).is_ok() {
+            let _ = std::fs::remove_file(&part_path);
+            return Ok(final_path);
+        }
+
+        Err(last_err
+            .unwrap_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    "Failed to finalize downloaded file",
+                )
+            })
+            .into())
     }
 }
 

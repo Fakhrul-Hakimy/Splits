@@ -47,8 +47,12 @@ pub fn run() {
                 ipc_port: ipc_info.port,
             });
 
-            // Ensure Native Messaging Host registry entries (Brave, Edge, Chrome, Opera / Opera GX)
-            std::thread::spawn(commands::ensure_native_messaging_hosts);
+            // Ensure Native Messaging Host & Windows Startup registry entries
+            let autostart_enabled = engine.get_config().start_with_windows;
+            std::thread::spawn(move || {
+                commands::ensure_native_messaging_hosts();
+                commands::sync_windows_autostart(autostart_enabled);
+            });
 
             // Forward engine events to WebView UI
             let handle = app.handle().clone();

@@ -57,6 +57,7 @@ impl DownloadEngine {
             .pool_max_idle_per_host(64)
             .tcp_keepalive(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(25))
             .redirect(reqwest::redirect::Policy::limited(10))
             .build()?;
 
@@ -563,83 +564,88 @@ impl DownloadEngine {
         let dl_last_modified = task.last_modified.clone();
         let dl_segments = task.segments.clone();
 
-        let download_fut = async move {
-            let run_cfg = SegmentRunConfig {
-                url: run_url,
-                headers,
-                total_bytes: dl_total_bytes,
-                supports_range: dl_supports_range,
-                max_segments: dl_max_segments,
-                etag: dl_etag,
-                last_modified: dl_last_modified,
-                initial_segments: dl_segments,
+        let outcome = {
+            let download_fut = async move {
+                let run_cfg = SegmentRunConfig {
+                    url: run_url,
+                    headers,
+                    total_bytes: dl_total_bytes,
+                    supports_range: dl_supports_range,
+                    max_segments: dl_max_segments,
+                    etag: dl_etag,
+                    last_modified: dl_last_modified,
+                    initial_segments: dl_segments,
+                };
+                run_download(
+                    dl_client,
+                    dl_file,
+                    run_cfg,
+                    dl_progress,
+                    dl_limiter,
+                    dl_cancel,
+                )
+                .await
             };
-            run_download(
-                dl_client,
-                dl_file,
-                run_cfg,
-                dl_progress,
-                dl_limiter,
-                dl_cancel,
-            )
-            .await
-        };
-        tokio::pin!(download_fut);
+            tokio::pin!(download_fut);
 
-        let mut interval = tokio::time::interval(Duration::from_millis(200));
-        let mut last_tick = Instant::now();
-        let mut last_bytes = task.downloaded_bytes;
-        let mut smoothed_speed: f64 = 0.0;
-        let mut db_flush_counter: u32 = 0;
+            let mut interval = tokio::time::interval(Duration::from_millis(200));
+            let mut last_tick = Instant::now();
+            let mut last_bytes = task.downloaded_bytes;
+            let mut smoothed_speed: f64 = 0.0;
+            let mut db_flush_counter: u32 = 0;
 
-        let outcome = loop {
-            tokio::select! {
-                res = &mut download_fut => break res?,
-                _ = interval.tick() => {
-                    if cancel.is_cancelled() || self.has_newer_run(id, run_id) {
-                        continue;
-                    }
-                    let now = Instant::now();
-                    let dt = now.duration_since(last_tick).as_secs_f64().max(0.05);
-                    let (dl, active, segs) = progress.snapshot();
-                    let delta = dl.saturating_sub(last_bytes);
-                    let inst_speed = delta as f64 / dt;
-                    smoothed_speed = if smoothed_speed == 0.0 {
-                        inst_speed
-                    } else {
-                        smoothed_speed * 0.65 + inst_speed * 0.35
-                    };
-                    let speed_bps = smoothed_speed as u64;
-                    let eta_seconds = task.total_bytes.and_then(|total| {
-                        if speed_bps > 0 && total > dl {
-                            Some((total - dl) / speed_bps)
-                        } else {
-                            None
+            loop {
+                tokio::select! {
+                    res = &mut download_fut => break res?,
+                    _ = interval.tick() => {
+                        if cancel.is_cancelled() || self.has_newer_run(id, run_id) {
+                            continue;
                         }
-                    });
-
-                    last_tick = now;
-                    last_bytes = dl;
-                    db_flush_counter += 1;
-
-                    let updated = {
-                        let mut tasks = self.tasks.write().unwrap();
-                        if let Some(t) = tasks.get_mut(id) {
-                            t.downloaded_bytes = dl;
-                            t.speed_bps = speed_bps;
-                            t.eta_seconds = eta_seconds;
-                            t.active_connections = active;
-                            t.segments = segs;
-                            if db_flush_counter % 10 == 0 {
-                                let _ = self.db.upsert_task(t);
+                        let now = Instant::now();
+                        let dt = now.duration_since(last_tick).as_secs_f64().max(0.05);
+                        let (dl, active, segs) = progress.snapshot();
+                        let delta = dl.saturating_sub(last_bytes);
+                        let inst_speed = delta as f64 / dt;
+                        smoothed_speed = if smoothed_speed == 0.0 {
+                            inst_speed
+                        } else {
+                            smoothed_speed * 0.65 + inst_speed * 0.35
+                        };
+                        let speed_bps = smoothed_speed as u64;
+                        let eta_seconds = task.total_bytes.and_then(|total| {
+                            if speed_bps > 0 && total > dl {
+                                Some((total - dl) / speed_bps)
+                            } else {
+                                None
                             }
-                            Some(t.clone())
-                        } else {
-                            None
+                        });
+
+                        last_tick = now;
+                        last_bytes = dl;
+                        db_flush_counter += 1;
+
+                        let updated = {
+                            let mut tasks = self.tasks.write().unwrap();
+                            if let Some(t) = tasks.get_mut(id) {
+                                t.downloaded_bytes = match t.total_bytes {
+                                    Some(total) => dl.min(total),
+                                    None => dl,
+                                };
+                                t.speed_bps = speed_bps;
+                                t.eta_seconds = eta_seconds;
+                                t.active_connections = active;
+                                t.segments = segs;
+                                if db_flush_counter % 10 == 0 {
+                                    let _ = self.db.upsert_task(t);
+                                }
+                                Some(t.clone())
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(t) = updated {
+                            let _ = self.events_tx.send(EngineEvent::TaskUpdated { task: t });
                         }
-                    };
-                    if let Some(t) = updated {
-                        let _ = self.events_tx.send(EngineEvent::TaskUpdated { task: t });
                     }
                 }
             }
@@ -670,24 +676,36 @@ impl DownloadEngine {
                 Ok(())
             }
             RunOutcome::Completed => {
-                let final_path = file.finalize(&task.file_path)?;
+                // Run sync + Defender/OneDrive-safe rename off the Tokio async worker pool
+                let desired_final = task.file_path.clone();
+                let final_path = tokio::task::spawn_blocking(move || file.finalize(&desired_final))
+                    .await
+                    .map_err(|e| EngineError::Other(e.to_string()))??;
                 let final_filename = final_path
                     .file_name()
                     .and_then(|s| s.to_str())
                     .unwrap_or(&task.filename)
                     .to_string();
+                let actual_size = final_path
+                    .metadata()
+                    .map(|m| m.len())
+                    .ok()
+                    .or(task.total_bytes)
+                    .unwrap_or(dl);
 
                 let mut tasks = self.tasks.write().unwrap();
                 if let Some(t) = tasks.get_mut(id) {
-                    t.downloaded_bytes = dl;
-                    if t.total_bytes.is_none() {
-                        t.total_bytes = Some(dl);
-                    }
+                    t.total_bytes = Some(actual_size);
+                    t.downloaded_bytes = actual_size;
                     t.file_path = final_path;
                     t.filename = final_filename;
                     t.speed_bps = 0;
                     t.eta_seconds = Some(0);
                     t.active_connections = 0;
+                    for seg in &mut segs {
+                        seg.active = false;
+                        seg.finished = true;
+                    }
                     t.segments = segs;
                     t.status = DownloadStatus::Completed;
                     t.completed_at = Some(Utc::now());

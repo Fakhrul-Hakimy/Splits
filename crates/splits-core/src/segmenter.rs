@@ -9,10 +9,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-const MIN_SEGMENT_SIZE: u64 = 128 * 1024; // 128 KB
-const STEAL_THRESHOLD: u64 = 128 * 1024; // 128 KB aggressive tail work-stealing
-const WRITE_BUFFER_SIZE: usize = 1024 * 1024; // 1 MB per-worker async write buffer
+const MIN_SEGMENT_SIZE: u64 = 256 * 1024; // 256 KB
+const STEAL_THRESHOLD: u64 = 2 * 1024 * 1024; // 2 MB work-stealing threshold (prevents buffer overlap & excess connections)
+const WRITE_BUFFER_SIZE: usize = 256 * 1024; // 256 KB per-worker async write buffer
 const MAX_RETRIES: u32 = 5;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
+const CHUNK_READ_TIMEOUT: Duration = Duration::from_secs(20);
 
 struct DiskWriteCmd {
     offset: u64,
@@ -349,18 +351,31 @@ async fn download_segment_with_retry(
             }
         }
 
-        let req_fut = client.get(url).headers(headers).send();
+        let req_fut = tokio::time::timeout(REQUEST_TIMEOUT, client.get(url).headers(headers).send());
         let resp_res = tokio::select! {
             _ = cancel.cancelled() => return Err(EngineError::Cancelled),
             r = req_fut => r,
         };
 
         let resp = match resp_res {
-            Ok(r) => r,
-            Err(e) => {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => {
                 attempt += 1;
                 if attempt > MAX_RETRIES {
                     return Err(EngineError::Network(e));
+                }
+                let backoff = Duration::from_millis(400 * (1u64 << attempt.min(5)));
+                tokio::select! {
+                    _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+                    _ = tokio::time::sleep(backoff) => continue,
+                }
+            }
+            Err(_) => {
+                attempt += 1;
+                if attempt > MAX_RETRIES {
+                    return Err(EngineError::Other(format!(
+                        "Timed out connecting for segment {seg_idx}"
+                    )));
                 }
                 let backoff = Duration::from_millis(400 * (1u64 << attempt.min(5)));
                 tokio::select! {
@@ -437,10 +452,17 @@ async fn download_segment_with_retry(
                     let _ = flush_buffer(&mut write_buf, &mut buf_start_offset, disk_tx, progress, seg_idx).await;
                     return Err(EngineError::Cancelled);
                 }
-                item = stream.next() => item,
+                item = tokio::time::timeout(CHUNK_READ_TIMEOUT, stream.next()) => item,
             };
 
-            let Some(chunk_res) = next_chunk else {
+            let Some(chunk_res) = (match next_chunk {
+                Ok(v) => v,
+                Err(_) => {
+                    // Tail socket stalled silently — break and retry remaining bytes on a fresh connection
+                    stream_failed = true;
+                    break;
+                }
+            }) else {
                 break;
             };
 
@@ -583,10 +605,18 @@ async fn run_single_stream(
                 }
                 return Ok(RunOutcome::Paused);
             }
-            item = stream.next() => item,
+            item = tokio::time::timeout(CHUNK_READ_TIMEOUT, stream.next()) => item,
         };
 
-        let Some(chunk_res) = next_chunk else {
+        let Some(chunk_res) = (match next_chunk {
+            Ok(v) => v,
+            Err(_) => {
+                progress.active_connections.store(0, Ordering::Relaxed);
+                return Err(EngineError::Other(
+                    "Connection timed out while downloading file".to_string(),
+                ));
+            }
+        }) else {
             break;
         };
 

@@ -30,6 +30,8 @@ pub struct AppConfig {
     pub last_save_dir: Option<PathBuf>,
     #[serde(default = "default_true")]
     pub remember_last_save_dir: bool,
+    #[serde(default)]
+    pub autostart_initialized: bool,
 }
 
 impl Default for AppConfig {
@@ -43,7 +45,7 @@ impl Default for AppConfig {
             global_speed_limit_bps: 0,
             ipc_port: 45981,
             minimize_to_tray: true,
-            start_with_windows: false,
+            start_with_windows: true,
             capture_enabled: true,
             min_capture_size_bytes: 1024 * 1024, // 1 MB
             capture_extensions: vec![
@@ -59,6 +61,7 @@ impl Default for AppConfig {
             auto_install_updates: false,
             last_save_dir: None,
             remember_last_save_dir: true,
+            autostart_initialized: true,
         }
     }
 }
@@ -84,6 +87,11 @@ impl AppConfig {
         let mut cfg: Self = serde_json::from_str(&raw).unwrap_or_default();
         cfg.default_segments = cfg.default_segments.clamp(1, 32);
         cfg.max_concurrent_downloads = cfg.max_concurrent_downloads.clamp(1, 16);
+        if !cfg.autostart_initialized {
+            cfg.start_with_windows = true;
+            cfg.autostart_initialized = true;
+            let _ = cfg.save(data_dir);
+        }
         Ok(cfg)
     }
 

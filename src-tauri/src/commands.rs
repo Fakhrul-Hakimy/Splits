@@ -111,12 +111,15 @@ pub fn get_settings(state: State<'_, AppState>) -> AppConfig {
 #[tauri::command]
 pub fn update_settings(
     state: State<'_, AppState>,
-    config: AppConfig,
+    mut config: AppConfig,
 ) -> Result<AppConfig, String> {
-    state
+    config.autostart_initialized = true;
+    let saved = state
         .engine
         .update_config(config)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    sync_windows_autostart(saved.start_with_windows);
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -455,6 +458,32 @@ pub fn ensure_native_messaging_hosts() {
 
 #[cfg(not(windows))]
 pub fn ensure_native_messaging_hosts() {}
+
+#[cfg(windows)]
+pub fn sync_windows_autostart(enabled: bool) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+
+    if enabled {
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let cmd_val = format!("\"{}\" --minimized", exe.to_string_lossy());
+        let _ = std::process::Command::new("reg")
+            .args(["add", RUN_KEY, "/v", "Splits", "/t", "REG_SZ", "/d", &cmd_val, "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    } else {
+        let _ = std::process::Command::new("reg")
+            .args(["delete", RUN_KEY, "/v", "Splits", "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+}
+
+#[cfg(not(windows))]
+pub fn sync_windows_autostart(_enabled: bool) {}
 
 #[tauri::command]
 pub fn detect_browsers() -> Vec<DetectedBrowser> {

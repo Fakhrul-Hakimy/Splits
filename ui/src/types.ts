@@ -66,6 +66,7 @@ export interface AppConfig {
   autoInstallUpdates: boolean;
   lastSaveDir: string | null;
   rememberLastSaveDir: boolean;
+  autostartInitialized?: boolean;
 }
 
 export interface ReleaseEntry {

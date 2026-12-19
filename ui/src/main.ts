@@ -383,7 +383,7 @@ function mountShell() {
           Total Speed: <strong id="stat-speed">—</strong>
         </div>
         <div>
-          Splits v<span id="stat-version">0.7.3</span> &nbsp;•&nbsp;
+          Splits v<span id="stat-version">0.7.4</span> &nbsp;•&nbsp;
           <a class="status-link" href="${BUG_MAILTO}" title="Report a bug via email">Report Bug (${CONTACT_EMAIL})</a> &nbsp;•&nbsp;
           <strong id="stat-author">fakhrulhakimy</strong> (MIT)
         </div>
@@ -589,7 +589,7 @@ function updateStatusBar() {
   const speedEl = document.getElementById("stat-speed");
   if (speedEl) speedEl.textContent = formatSpeed(totalSpeed);
   const verEl = document.getElementById("stat-version");
-  if (verEl) verEl.textContent = state.appInfo?.version ?? "0.7.3";
+  if (verEl) verEl.textContent = state.appInfo?.version ?? "0.7.4";
   const authorEl = document.getElementById("stat-author");
   if (authorEl) authorEl.textContent = state.appInfo?.author ?? "fakhrulhakimy";
 }
@@ -957,6 +957,10 @@ function renderModal() {
             Organize downloads into category subfolders (Videos, Programs, Compressed, etc.)
           </label>
           <label class="checkbox-row">
+            <input id="set-autostart" type="checkbox" ${c.startWithWindows ? "checked" : ""} />
+            Start Splits automatically when Windows starts (minimized to system tray)
+          </label>
+          <label class="checkbox-row">
             <input id="set-tray" type="checkbox" ${c.minimizeToTray ? "checked" : ""} />
             Minimize to System Tray when closing window
           </label>
@@ -1006,7 +1010,7 @@ function renderModal() {
     html = `
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="modal modal-wide">
-          <h2>Browser Extension Setup (v${escapeHtml(state.appInfo?.extensionVersion ?? "0.7.3")})</h2>
+          <h2>Browser Extension Setup (v${escapeHtml(state.appInfo?.extensionVersion ?? "0.7.4")})</h2>
           <p style="color:var(--text-muted);line-height:1.5;margin-bottom:12px;">
             Splits automatically syncs the latest extension and registers Native Messaging for
             <strong>Brave, Microsoft Edge, Google Chrome, Opera, and Opera GX</strong>.
@@ -1084,7 +1088,7 @@ function renderModal() {
     `;
   } else if (state.modal === "updates") {
     const info = state.updateInfo;
-    const curVer = state.appInfo?.version ?? "0.7.3";
+    const curVer = state.appInfo?.version ?? "0.7.4";
     const cfg = state.config;
     const latest = info?.latestRelease;
     const prog = state.updateProgress;
@@ -1243,7 +1247,7 @@ function renderModal() {
         <div class="modal">
           <h2>About Splits</h2>
           <p style="margin-bottom:10px;line-height:1.5;">
-            <strong>Splits v${state.appInfo?.version ?? "0.7.3"}</strong> — High-Speed Open-Source Download Manager built in Rust.
+            <strong>Splits v${state.appInfo?.version ?? "0.7.4"}</strong> — High-Speed Open-Source Download Manager built in Rust.
           </p>
           <div class="code-box" style="margin-bottom:12px;line-height:1.6;">
             Registered Author: fakhrulhakimy<br/>
@@ -1784,6 +1788,7 @@ function bindModalEvents() {
         rememberLastSaveDir: (document.getElementById("set-remember-dir") as HTMLInputElement)
           .checked,
         categorizeByType: (document.getElementById("set-categorize") as HTMLInputElement).checked,
+        startWithWindows: (document.getElementById("set-autostart") as HTMLInputElement).checked,
         minimizeToTray: (document.getElementById("set-tray") as HTMLInputElement).checked,
         captureEnabled: (document.getElementById("set-capture") as HTMLInputElement).checked,
         autoCheckUpdates: (document.getElementById("set-autocheck") as HTMLInputElement).checked,

@@ -32,9 +32,13 @@
   ; Automatically sync bundled extension into %LOCALAPPDATA%\Splits\extension on every install/upgrade
   CreateDirectory "$LOCALAPPDATA\Splits\extension"
   CopyFiles /SILENT "$INSTDIR\extension\*.*" "$LOCALAPPDATA\Splits\extension"
+
+  ; Start Splits automatically when Windows boots (minimized to system tray)
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Splits" '"$INSTDIR\Splits.exe" --minimized'
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Splits"
   DeleteRegKey HKCU "Software\Google\Chrome\NativeMessagingHosts\com.fakhrulhakimy.splits"
   DeleteRegKey HKCU "Software\Microsoft\Edge\NativeMessagingHosts\com.fakhrulhakimy.splits"
   DeleteRegKey HKCU "Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.fakhrulhakimy.splits"

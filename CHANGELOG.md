@@ -2,6 +2,14 @@
 
 All notable changes to **Splits** will be documented in this file.
 
+## [0.7.4] - 2026-12-20
+### Fixed & Added
+- **Start Automatically with Windows (Enabled by Default)**: Registered `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Splits` (`Splits.exe --minimized`) automatically via the Windows installer (`hooks.nsh`) and app startup so Splits launches quietly in the system tray whenever your PC boots. Added a **Start Splits automatically when Windows starts** toggle in **Settings**.
+- **Fixed `.exe` Downloads Getting Stuck at 100%**:
+  - Added 20–25s HTTP read & per-chunk timeouts so a stalled tail TCP connection never hangs indefinitely at 99–100% (it now drops and retries cleanly).
+  - Fixed a work-stealing overlap bug (raised steal threshold to 2 MB with a 256 KB write buffer) that previously spawned 70–80+ excess connections and over-counted downloaded bytes above 100% while the final chunk was still running.
+  - Hardened `.splits.part` → `.exe` finalization off the async runtime (`spawn_blocking`) with automatic retry backoff and copy fallback so Windows Defender / OneDrive temporary scan locks never stall or fail `.exe` completion.
+
 ## [0.7.3] - 2026-12-06
 ### Fixed & Improved
 - **Full Source Video Download for HLS (`.m3u8`) Streams (No More 814 B Playlist Files!)**:
